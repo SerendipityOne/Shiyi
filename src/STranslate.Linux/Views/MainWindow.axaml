@@ -1,0 +1,47 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:STranslate.Linux.ViewModels"
+        x:Class="STranslate.Linux.Views.MainWindow" x:DataType="vm:MainViewModel"
+        Title="STranslate Linux" Width="640" Height="720" MinWidth="470" MinHeight="500"
+        Topmost="{Binding IsPinned}" WindowStartupLocation="Manual">
+  <Window.KeyBindings>
+    <KeyBinding Gesture="Ctrl+Enter" Command="{Binding SubmitCommand}" />
+  </Window.KeyBindings>
+  <Grid Margin="20" RowDefinitions="Auto,Auto,*,Auto,*,Auto" RowSpacing="12">
+    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <StackPanel>
+        <TextBlock Text="STranslate" FontSize="23" FontWeight="SemiBold" Foreground="#0F766E" />
+        <TextBlock Text="中英互译 · 即用即走" FontSize="12" Foreground="#526174" />
+      </StackPanel>
+      <ToggleButton Grid.Column="1" Content="置顶" IsChecked="{Binding IsPinned}" VerticalAlignment="Center" />
+      <Button Grid.Column="2" Content="设置" Click="SettingsClick" VerticalAlignment="Center" />
+    </Grid>
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,*" ColumnSpacing="12">
+      <TextBlock Text="翻译方向" VerticalAlignment="Center" />
+      <ComboBox Grid.Column="1" SelectedIndex="{Binding DirectionIndex}" HorizontalAlignment="Stretch">
+        <ComboBoxItem Content="自动中英互译" /><ComboBoxItem Content="译成简体中文" /><ComboBoxItem Content="译成英文" />
+      </ComboBox>
+    </Grid>
+    <Grid Grid.Row="2" RowDefinitions="Auto,*" RowSpacing="6">
+      <TextBlock Text="原文" FontWeight="SemiBold" />
+      <TextBox x:Name="InputBox" Grid.Row="1" Text="{Binding Input, Mode=TwoWay}" AcceptsReturn="True"
+               TextWrapping="Wrap" Watermark="输入或粘贴文字，Ctrl+Enter 翻译" AutomationProperties.Name="原文输入" />
+    </Grid>
+    <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+      <Button Content="粘贴" Click="PasteClick" />
+      <Button Grid.Column="1" Content="去换行" Command="{Binding RemoveLineBreaksCommand}"
+              ToolTip.Tip="删除原文中的换行符，不插入空格" />
+      <Button Grid.Column="2" Content="截图 OCR" Click="ScreenshotClick" />
+      <Button Grid.Column="4" Classes="primary" Content="{Binding SubmitLabel}" Command="{Binding SubmitCommand}" MinWidth="90" />
+    </Grid>
+    <Grid Grid.Row="4" RowDefinitions="Auto,*" RowSpacing="6">
+      <TextBlock Text="译文" FontWeight="SemiBold" />
+      <TextBox Grid.Row="1" Text="{Binding Output}" IsReadOnly="True" AcceptsReturn="True"
+               TextWrapping="Wrap" Watermark="译文会逐步显示在这里" AutomationProperties.Name="译文结果" />
+    </Grid>
+    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+      <TextBlock Text="{Binding Status}" TextWrapping="Wrap" FontSize="12" Foreground="#475569" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="复制译文" Click="CopyClick" />
+    </Grid>
+  </Grid>
+</Window>

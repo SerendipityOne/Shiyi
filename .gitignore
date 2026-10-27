@@ -1,0 +1,10 @@
+work/
+.artifacts/
+tests/
+**/bin/
+**/obj/
+*.user
+*.suo
+.scratch/
+docs/acceptance.md
+docs/review.md

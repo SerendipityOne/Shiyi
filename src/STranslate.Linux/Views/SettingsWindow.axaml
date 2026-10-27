@@ -1,0 +1,26 @@
+<Window xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="STranslate.Linux.Views.SettingsWindow" Title="STranslate 设置"
+        Width="560" Height="650" MinWidth="450" MinHeight="500" WindowStartupLocation="CenterOwner">
+  <Grid Margin="22" RowDefinitions="*,Auto" RowSpacing="14">
+    <ScrollViewer>
+      <StackPanel Spacing="10">
+        <TextBlock Text="翻译服务" FontSize="22" FontWeight="SemiBold" />
+        <TextBlock Text="完整接口地址" /><TextBox x:Name="EndpointBox" AutomationProperties.Name="完整接口地址" />
+        <TextBlock Text="模型" /><TextBox x:Name="ModelBox" AutomationProperties.Name="模型" />
+        <TextBlock Text="API Key" /><TextBox x:Name="KeyBox" AutomationProperties.Name="API Key" PasswordChar="●" />
+        <TextBlock Text="密钥仅保存在当前用户可读的本机配置中，不写入日志。" FontSize="12" TextWrapping="Wrap" Foreground="#526174" />
+        <TextBlock Text="全局快捷键" FontSize="18" FontWeight="SemiBold" Margin="0,8,0,0" />
+        <TextBlock Text="打开输入窗口" /><TextBox x:Name="InputHotkeyBox" AutomationProperties.Name="打开输入窗口快捷键" />
+        <TextBlock Text="翻译选中文字" /><TextBox x:Name="SelectionHotkeyBox" AutomationProperties.Name="翻译选中文字快捷键" />
+        <TextBlock Text="截图 OCR" /><TextBox x:Name="OcrHotkeyBox" AutomationProperties.Name="截图 OCR 快捷键" />
+        <TextBlock Text="格式：Ctrl+Alt+G。只支持当前 X11 桌面。" FontSize="12" Foreground="#526174" />
+        <CheckBox x:Name="AutostartBox" Content="登录后自动启动" />
+      </StackPanel>
+    </ScrollViewer>
+    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+      <TextBlock x:Name="ErrorLabel" TextWrapping="Wrap" Foreground="#B42318" VerticalAlignment="Center" />
+      <Button Grid.Column="1" Content="取消" Click="CancelClick" />
+      <Button Grid.Column="2" Content="保存" Click="SaveClick" Classes="primary" />
+    </Grid>
+  </Grid>
+</Window>
