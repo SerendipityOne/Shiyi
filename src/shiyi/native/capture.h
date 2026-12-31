@@ -2,6 +2,7 @@
 #include <gtk/gtk.h>
 
 typedef void (*CaptureResult)(const char *text, const char *error);
-void capture_text(gboolean screenshot, CaptureResult complete);
+typedef enum { CAPTURE_SELECTION, CAPTURE_SCREEN, CAPTURE_AFTER_HIDE } CaptureSource;
+void capture_text(CaptureSource source, CaptureResult complete);
 void cancel_capture(void);
 gboolean capturing(void);

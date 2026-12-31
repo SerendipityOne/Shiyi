@@ -1,4 +1,5 @@
 #include "capture.h"
+#include "settings.h"
 #include <gdk/gdkx.h>
 #include <cairo-xlib.h>
 #include <stdlib.h>
@@ -9,13 +10,16 @@ static GSubprocess *tool;
 static guint timeout;
 static gboolean screenshot;
 static GtkWidget *overlay;
-static cairo_surface_t *snapshot;
-static Pixmap pixels;
+static cairo_surface_t *snapshot, *backdrop;
+static Pixmap pixels, backdrop_pixels;
 static int scale;
 static int width, height;
 static int start_x, start_y;
 static gboolean dragging;
 static GdkRectangle selection;
+static GDBusConnection *portal;
+static guint response_id;
+static const char portal_name[] = "org.freedesktop.portal.Desktop";
 
 /* 回调可能立即显示窗口，须先解除截图期间的唤起限制。 */
 static void finish(const char *text, const char *error)
@@ -72,7 +76,7 @@ static void on_text(GObject *source, GAsyncResult *result, gpointer data)
     finish(text, NULL);
 }
 
-/* 截图只传裁剪后的像素，取词只读 PRIMARY，均不改动系统剪贴板。 */
+/* 截图只将 PNG 经管道送给 Tesseract，X11 取词只读 PRIMARY。 */
 static void run_tool(GBytes *image)
 {
     g_autoptr(GError) error = NULL;
@@ -90,33 +94,124 @@ static void run_tool(GBytes *image)
     g_subprocess_communicate_async(tool, image, NULL, on_text, NULL);
 }
 
-/* 底图驻留在 X11 Pixmap 中。GTK 的裁剪区限定了本帧需要复制的部分。 */
-static gboolean draw_selection(GtkWidget *widget, cairo_t *cr, gpointer data)
+/* GNOME 保存的截图属于用户，读取后不移动或删除文件。 */
+static void screenshot_loaded(GObject *source, GAsyncResult *result, gpointer data)
 {
-    cairo_save(cr);
-    cairo_scale(cr, 1.0 / scale, 1.0 / scale);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GBytes) image = g_file_load_bytes_finish(G_FILE(source), result, NULL, &error);
+    if (!image) {
+        log_event("screenshot.read", g_quark_to_string(error->domain));
+        finish(NULL, "无法读取系统截图，请重试。");
+        return;
+    }
+    run_tool(image);
+}
+
+/* 只有系统确认的截图才进入 OCR。取消时不读取剪贴板里的旧图片。 */
+static void screenshot_response(GDBusConnection *bus, const char *sender, const char *path,
+                                const char *interface, const char *signal, GVariant *params, gpointer data)
+{
+    g_dbus_connection_signal_unsubscribe(bus, response_id);
+    response_id = 0;
+    guint response;
+    g_autoptr(GVariant) results = NULL;
+    g_variant_get(params, "(u@a{sv})", &response, &results);
+    /* GNOME 46 按 Esc 也返回 2（未提供文件）。不要在取消后重新弹出翻译窗口。 */
+    if (response == 1 || response == 2) {
+        if (response == 2) log_event("screenshot.portal", "cancelled or no image");
+        finish(NULL, NULL);
+        return;
+    }
+    const char *uri;
+    if (response != 0 || !g_variant_lookup(results, "uri", "&s", &uri) || !g_str_has_prefix(uri, "file://")) {
+        log_event("screenshot.portal", "no local image");
+        finish(NULL, "系统未提供截图，请检查截图权限或重新框选。");
+        return;
+    }
+    g_autoptr(GFile) image = g_file_new_for_uri(uri);
+    g_file_load_bytes_async(image, NULL, screenshot_loaded, NULL);
+}
+
+/* 方法回复只表示请求已受理，用户选择的结果由 Request.Response 返回。 */
+static void screenshot_requested(GObject *source, GAsyncResult *result, gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    if (reply) return;
+    g_dbus_connection_signal_unsubscribe(portal, response_id);
+    response_id = 0;
+    log_event("screenshot.portal", g_quark_to_string(error->domain));
+    finish(NULL, "无法打开系统截图，请检查 GNOME 桌面门户服务。");
+}
+
+/* 按门户协议先订阅本次请求的对象路径，再请 GNOME 显示交互式框选。 */
+static gboolean request_screenshot(gpointer data)
+{
+    g_autoptr(GError) error = NULL;
+    if (!portal) portal = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+    if (!portal) {
+        log_event("screenshot.bus", g_quark_to_string(error->domain));
+        finish(NULL, "无法连接桌面会话总线。");
+        return G_SOURCE_REMOVE;
+    }
+    g_autofree char *sender = g_strdup(g_dbus_connection_get_unique_name(portal) + 1);
+    g_strdelimit(sender, ".", '_');
+    g_autofree char *token = g_strdup_printf("shiyi%u", g_random_int());
+    g_autofree char *path = g_strdup_printf("/org/freedesktop/portal/desktop/request/%s/%s", sender, token);
+    response_id = g_dbus_connection_signal_subscribe(portal, portal_name, "org.freedesktop.portal.Request",
+        "Response", path, NULL, G_DBUS_SIGNAL_FLAGS_NONE, screenshot_response, NULL, NULL);
+    GVariantBuilder options;
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&options, "{sv}", "interactive", g_variant_new_boolean(TRUE));
+    g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token));
+    g_dbus_connection_call(portal, portal_name, "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Screenshot", "Screenshot", g_variant_new("(sa{sv})", "", &options),
+        G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, screenshot_requested, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+/* 映射窗口前就给 X11 一张带遮罩的底图，首帧和拖动时复用它，OCR 原图保持不变。 */
+static void prepare_backdrop(GdkWindow *target)
+{
+    Display *display = GDK_WINDOW_XDISPLAY(target);
+    Window xid = GDK_WINDOW_XID(target);
+    GdkVisual *visual = gdk_window_get_visual(target);
+    backdrop_pixels = XCreatePixmap(display, xid, width, height, gdk_visual_get_depth(visual));
+    backdrop = cairo_xlib_surface_create(display, backdrop_pixels, gdk_x11_visual_get_xvisual(visual), width, height);
+    cairo_t *cr = cairo_create(backdrop);
     cairo_set_source_surface(cr, snapshot, 0, 0);
     cairo_paint(cr);
+    cairo_set_source_rgba(cr, 0.10, 0.10, 0.10, 0.35);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(backdrop);
+    XSetWindowBackgroundPixmap(display, xid, backdrop_pixels);
+}
+
+/* 只把框内还原成原始像素，边框画在选区外，避免遮住贴边的小字。 */
+static gboolean draw_selection(GtkWidget *widget, cairo_t *cr, gpointer data)
+{
+    gboolean has_selection = dragging && selection.width > 0 && selection.height > 0;
+    cairo_save(cr);
+    cairo_scale(cr, 1.0 / scale, 1.0 / scale);
+    cairo_set_source_surface(cr, backdrop, 0, 0);
+    cairo_paint(cr);
+    if (has_selection) {
+        cairo_set_source_surface(cr, snapshot, 0, 0);
+        cairo_rectangle(cr, selection.x * scale, selection.y * scale, selection.width * scale, selection.height * scale);
+        cairo_fill(cr);
+    }
     cairo_restore(cr);
-    if (dragging) {
+    if (has_selection) {
         cairo_set_source_rgb(cr, 0.08, 0.72, 0.65);
         cairo_set_line_width(cr, 2);
-        cairo_rectangle(cr, selection.x, selection.y, selection.width, selection.height);
+        cairo_rectangle(cr, selection.x - 1, selection.y - 1, selection.width + 2, selection.height + 2);
         cairo_stroke(cr);
     }
-    g_autoptr(PangoLayout) hint = gtk_widget_create_pango_layout(widget, "拖动框选文字 · 松开识别 · Esc 取消");
-    int w, h;
-    pango_layout_get_pixel_size(hint, &w, &h);
-    cairo_rectangle(cr, 24, 24, w + 32, h + 20);
-    cairo_set_source_rgba(cr, 0.07, 0.10, 0.15, 0.92);
-    cairo_fill(cr);
-    cairo_move_to(cr, 40, 34);
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    pango_cairo_show_layout(cr, hint);
     return TRUE;
 }
 
-/* 只刷新旧框和新框的边缘，大选区也不必每帧重画内部像素。 */
+/* 框线在选区之外，需要单独刷新。 */
 static void invalidate_border(void)
 {
     int x = selection.x - 2, y = selection.y - 2;
@@ -145,13 +240,17 @@ static void update_selection(int x, int y)
     selection = (GdkRectangle){ MIN(x, start_x), MIN(y, start_y), abs(x - start_x), abs(y - start_y) };
 }
 
-/* GTK 会把连续移动产生的重绘请求合并到同一帧。 */
+/* 新旧选区的差集需要切换明暗，重叠的内部不重画。GTK 会将边框更新合并到同一帧。 */
 static gboolean on_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data)
 {
     if (!dragging) return FALSE;
+    cairo_region_t *changed = cairo_region_create_rectangle(&selection);
     invalidate_border();
     update_selection(event->x, event->y);
     invalidate_border();
+    cairo_region_xor_rectangle(changed, &selection);
+    gtk_widget_queue_draw_region(widget, changed);
+    cairo_region_destroy(changed);
     return TRUE;
 }
 
@@ -160,8 +259,11 @@ static void close_overlay(void)
 {
     gtk_widget_destroy(overlay);
     overlay = NULL;
+    Display *display = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
+    cairo_surface_destroy(backdrop);
     cairo_surface_destroy(snapshot);
-    XFreePixmap(GDK_DISPLAY_XDISPLAY(gdk_display_get_default()), pixels);
+    XFreePixmap(display, backdrop_pixels);
+    XFreePixmap(display, pixels);
     dragging = FALSE;
 }
 
@@ -222,6 +324,9 @@ static gboolean show_overlay(gpointer data)
     snapshot = cairo_xlib_surface_create(display, pixels, DefaultVisualOfScreen(screen), width, height);
 
     overlay = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    /* 避免 GNOME 把全屏框选层当成普通应用窗口做缩放和淡入动画。 */
+    gtk_window_set_type_hint(GTK_WINDOW(overlay), GDK_WINDOW_TYPE_HINT_UTILITY);
+    gtk_widget_set_app_paintable(overlay, TRUE);
     gtk_window_set_title(GTK_WINDOW(overlay), "拾译 框选截图（Esc 取消）");
     gtk_window_set_decorated(GTK_WINDOW(overlay), FALSE);
     gtk_window_set_skip_taskbar_hint(GTK_WINDOW(overlay), TRUE);
@@ -236,18 +341,23 @@ static gboolean show_overlay(gpointer data)
     g_signal_connect(overlay, "button-release-event", G_CALLBACK(on_release), NULL);
     g_signal_connect(overlay, "key-press-event", G_CALLBACK(on_cancel), NULL);
     g_signal_connect(overlay, "delete-event", G_CALLBACK(on_cancel), NULL);
-    gtk_widget_show(overlay);
+    gtk_widget_realize(overlay);
+    GdkWindow *target = gtk_widget_get_window(overlay);
+    prepare_backdrop(target);
     g_autoptr(GdkCursor) cursor = gdk_cursor_new_from_name(gdk, "crosshair");
-    gdk_window_set_cursor(gtk_widget_get_window(overlay), cursor);
+    gdk_window_set_cursor(target, cursor);
+    gtk_widget_show(overlay);
     gtk_window_present(GTK_WINDOW(overlay));
     return G_SOURCE_REMOVE;
 }
 
-/* GNOME 隐藏窗口时有合成动画，保留原有的 250 毫秒等待。 */
-void capture_text(gboolean from_screen, CaptureResult complete)
+/* X11 只在收起浮窗后等待隐藏动画，后台快捷键直接冻结桌面。Wayland 沿用系统截图流程。 */
+void capture_text(CaptureSource source, CaptureResult complete)
 {
     completed = complete;
-    screenshot = from_screen;
-    if (screenshot) g_timeout_add(250, show_overlay, NULL);
-    else run_tool(NULL);
+    screenshot = source != CAPTURE_SELECTION;
+    if (!screenshot) run_tool(NULL);
+    else if (is_wayland_session()) g_timeout_add(250, request_screenshot, NULL);
+    else if (source == CAPTURE_AFTER_HIDE) g_timeout_add(250, show_overlay, NULL);
+    else show_overlay(NULL);
 }

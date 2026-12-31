@@ -40,7 +40,8 @@ static json_object *form_settings(json_object *settings, GError **error)
     set_text(next, "Provider", is_chat ? PROVIDER_CHAT : PROVIDER_MICROSOFT);
     /* 隐藏的模型字段沿用已保存的值，避免覆盖之前的配置。 */
     size_t first = is_chat ? 0 : G_N_ELEMENTS(chat_labels);
-    for (size_t i = first; i < G_N_ELEMENTS(fields); i++) {
+    size_t count = is_wayland_session() ? G_N_ELEMENTS(chat_labels) : G_N_ELEMENTS(fields);
+    for (size_t i = first; i < count; i++) {
         g_autofree char *text = g_strdup(gtk_entry_get_text(GTK_ENTRY(entries[i])));
         set_text(next, fields[i], g_strstrip(text));
     }
@@ -102,6 +103,67 @@ static void on_response(GtkDialog *dialog, int response, gpointer data)
     gtk_widget_destroy(GTK_WIDGET(dialog));
 }
 
+/* 只打开系统设置，不写入或替换 GNOME 已有的用户快捷键。 */
+static void open_keyboard_settings(void)
+{
+    g_autoptr(GError) error = NULL;
+    if (!g_spawn_command_line_async("gnome-control-center keyboard", &error)) {
+        log_event("settings.keyboard", g_quark_to_string(error->domain));
+        gtk_label_set_text(GTK_LABEL(warning), "请在系统「设置 → 键盘」中添加自定义快捷键。");
+    }
+}
+
+/* 切换到其他命令或系统设置后，避免旧按钮继续提示已复制。 */
+static gboolean reset_copy_label(GtkWidget *button, GdkEventFocus *event, gpointer data)
+{
+    gtk_button_set_label(GTK_BUTTON(button), "复制命令");
+    return FALSE;
+}
+
+/* 使用标签中的完整命令，视觉上省略的路径也可以直接粘贴。 */
+static void copy_command(GtkButton *button, gpointer data)
+{
+    const char *command = gtk_label_get_text(GTK_LABEL(data));
+    gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), command, -1);
+    gtk_widget_grab_focus(GTK_WIDGET(button));
+    gtk_button_set_label(button, "已复制");
+}
+
+/* GNOME 46 由系统运行命令。便携包使用本次启动的实际路径，包括其中的空格。 */
+static void wayland_shortcuts(GtkGrid *grid, int line)
+{
+    GtkWidget *open = gtk_button_new_with_label("打开系统键盘设置");
+    gtk_widget_set_halign(open, GTK_ALIGN_END);
+    g_signal_connect(open, "clicked", G_CALLBACK(open_keyboard_settings), NULL);
+    gtk_grid_attach(grid, open, 1, line - 1, 1, 1);
+    const char *titles[] = { "打开输入窗口", "选中取词（实验）", "截图翻译", "仅识别并复制" };
+    g_autofree char *path = program_path("shiyi");
+    g_autofree char *executable = g_str_equal(path, "/usr/lib/shiyi/shiyi")
+        ? g_strdup("/usr/bin/shiyi") : g_shell_quote(path);
+    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
+        GtkWidget *title = gtk_label_new(titles[i]);
+        gtk_widget_set_halign(title, GTK_ALIGN_START);
+        gtk_grid_attach(grid, title, 0, line, 1, 1);
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_grid_attach(grid, row, 1, line++, 1, 1);
+        g_autofree char *command = g_strconcat(executable, " --", hotkey_actions[i], NULL);
+        GtkWidget *label = gtk_label_new(command);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_START);
+        gtk_label_set_xalign(GTK_LABEL(label), 0);
+        gtk_widget_set_tooltip_text(label, command);
+        gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
+        GtkWidget *copy = gtk_button_new_with_label("复制命令");
+        g_signal_connect(copy, "clicked", G_CALLBACK(copy_command), label);
+        g_signal_connect(copy, "focus-out-event", G_CALLBACK(reset_copy_label), NULL);
+        gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
+    }
+    GtkWidget *guide = gtk_label_new("复制命令后，在「查看及自定义快捷键 → 自定义快捷键」中添加绑定。");
+    gtk_style_context_add_class(gtk_widget_get_style_context(guide), "dim-label");
+    gtk_label_set_line_wrap(GTK_LABEL(guide), TRUE);
+    gtk_widget_set_halign(guide, GTK_ALIGN_START);
+    gtk_grid_attach(grid, guide, 0, line, 2, 1);
+}
+
 /* 密钥只在密码输入框编辑。小屏幕通过滚动区域保留全部设置入口。 */
 GtkWidget *settings_dialog(GtkWindow *owner, json_object **settings)
 {
@@ -143,8 +205,12 @@ GtkWidget *settings_dialog(GtkWindow *owner, json_object **settings)
             GtkWidget *heading = gtk_label_new(i == 0 ? "翻译服务" : "全局快捷键");
             gtk_widget_set_halign(heading, GTK_ALIGN_START);
             gtk_style_context_add_class(gtk_widget_get_style_context(heading), "heading");
-            gtk_grid_attach(GTK_GRID(grid), heading, 0, line++, i == 0 ? 1 : 2, 1);
+            gtk_grid_attach(GTK_GRID(grid), heading, 0, line++, i == 0 || is_wayland_session() ? 1 : 2, 1);
             if (i == 0) gtk_label_set_mnemonic_widget(GTK_LABEL(heading), microsoft);
+            else if (is_wayland_session()) {
+                wayland_shortcuts(GTK_GRID(grid), line);
+                break;
+            }
         }
         GtkWidget *label = gtk_label_new(labels[i]);
         gtk_widget_set_halign(label, GTK_ALIGN_START);

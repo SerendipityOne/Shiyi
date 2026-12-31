@@ -8,7 +8,7 @@ import tempfile
 
 from install import write_desktop
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 PROJECT = Path(__file__).resolve().parent.parent
 RELEASE = PROJECT / '.artifacts/releases' / f'v{VERSION}'
 
@@ -84,7 +84,8 @@ Depends: {deps}, glib-networking, librsvg2-common, xclip, tesseract-ocr,
 Recommends: gnome-shell-extension-appindicator
 Description: 拾译 · 轻量中英翻译和本地截图文字识别
  支持选中取词、截图翻译和离线 OCR 复制。可选免密钥微软翻译或自定义模型。
- 适用于 Ubuntu 24.04 GNOME X11 单显示器桌面，暂不支持 Wayland。
+ 适用于 Ubuntu 24.04 GNOME 单显示器桌面，支持 X11 和原生 Wayland。
+ Wayland 截图使用 GNOME 系统截图，快捷键需在系统设置中绑定。
 """, encoding='utf-8')
     deb = RELEASE / f'shiyi_{VERSION}_amd64.deb'
     subprocess.run(['dpkg-deb', '--root-owner-group', '--build', root, deb], check=True)

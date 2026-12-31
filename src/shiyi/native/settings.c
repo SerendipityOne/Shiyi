@@ -7,6 +7,12 @@
 const char *const hotkey_names[] = { "InputHotkey", "SelectionHotkey", "OcrHotkey", "OcrCopyHotkey" };
 static const char marker[] = "# Managed by Shiyi";
 
+/* Wayland 会话也可能设置 DISPLAY，不能因此在 XWayland 上抢占快捷键。 */
+gboolean is_wayland_session(void)
+{
+    return g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") == 0;
+}
+
 /* 从实际程序目录定位同一运行包，兼容应用菜单和任意工作目录。 */
 char *program_path(const char *name)
 {
@@ -60,6 +66,9 @@ gboolean settings_validate(json_object *settings, GError **error)
         message = "翻译服务无效。";
     else if (!json_object_is_type(json_object_object_get(settings, "MicrosoftGuideDismissed"), json_type_boolean))
         message = "微软翻译引导选项的配置格式无效。";
+    else if (json_object_object_get_ex(settings, "WaylandScreenshotNoticeSeen", NULL) &&
+             !json_object_is_type(json_object_object_get(settings, "WaylandScreenshotNoticeSeen"), json_type_boolean))
+        message = "Wayland 截图提示的配置格式无效。";
     else if (!endpoint || !endpoint_valid(endpoint))
         message = "请填写完整的 HTTPS 接口地址，本地回环服务也可使用 HTTP。";
     else if (!model || !*model || strspn(model, " \t\r\n") == strlen(model))

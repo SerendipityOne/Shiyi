@@ -46,7 +46,10 @@ def validate(source, destinations):
     programs = (source / 'shiyi', source / 'shiyi-host', source / 'shiyi-ui')
     if not all(path.is_file() and os.access(path, os.X_OK) for path in programs):
         raise SystemExit('原生运行包不完整，请先执行 bash scripts/build.sh。')
-    for tool in ('xclip', 'tesseract', 'desktop-file-validate'):
+    tools = ['tesseract', 'desktop-file-validate']
+    if os.environ.get('XDG_SESSION_TYPE') != 'wayland':
+        tools.append('xclip')
+    for tool in tools:
         if shutil.which(tool) is None:
             raise SystemExit(f'缺少运行/安装工具：{tool}。请自行安装后重试。')
     languages = subprocess.check_output(['tesseract', '--list-langs'], text=True).splitlines()

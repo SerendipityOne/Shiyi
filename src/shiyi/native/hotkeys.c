@@ -10,9 +10,9 @@ typedef struct {
     unsigned int modifiers;
 } Binding;
 
-static const char *actions[] = { "input", "selection", "screenshot", "ocr-copy" };
-G_STATIC_ASSERT(G_N_ELEMENTS(actions) == G_N_ELEMENTS(hotkey_names));
-static Binding bindings[G_N_ELEMENTS(actions)];
+const char *const hotkey_actions[] = { "input", "selection", "screenshot", "ocr-copy" };
+G_STATIC_ASSERT(G_N_ELEMENTS(hotkey_actions) == G_N_ELEMENTS(hotkey_names));
+static Binding bindings[G_N_ELEMENTS(hotkey_actions)];
 static gboolean pressed[256];
 static unsigned int num_lock;
 static Display *display;
@@ -76,7 +76,7 @@ static gboolean grab(const Binding *keys)
     unsigned int extras[] = { 0, LockMask, num_lock, LockMask | num_lock };
     XErrorHandler previous = XSetErrorHandler(on_grab_error);
     grab_error = 0;
-    for (size_t i = 0; i < G_N_ELEMENTS(actions); i++) {
+    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
         for (size_t j = 0; j < G_N_ELEMENTS(extras); j++) {
             XGrabKey(display, keys[i].code, keys[i].modifiers | extras[j],
                      DefaultRootWindow(display), False, GrabModeAsync, GrabModeAsync);
@@ -91,8 +91,10 @@ static gboolean grab(const Binding *keys)
 /* 先完整校验，切换失败后恢复已生效的上一组热键。 */
 gboolean hotkeys_apply(json_object *settings, GError **error)
 {
-    Binding requested[G_N_ELEMENTS(actions)] = {0};
-    for (size_t i = 0; i < G_N_ELEMENTS(actions); i++) {
+    /* Wayland 的绑定由桌面管理，编辑其他设置时原样保留 X11 快捷键。 */
+    if (is_wayland_session()) return TRUE;
+    Binding requested[G_N_ELEMENTS(hotkey_actions)] = {0};
+    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
         const char *gesture = json_text(settings, hotkey_names[i]);
         if (!parse_binding(gesture, &requested[i])) {
             g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
@@ -127,9 +129,9 @@ static gboolean on_key(int fd, GIOCondition condition, gpointer data)
         if (event.type != KeyPress || pressed[event.xkey.keycode]) continue;
         pressed[event.xkey.keycode] = TRUE;
         unsigned int state = event.xkey.state & ~(LockMask | num_lock);
-        for (size_t i = 0; i < G_N_ELEMENTS(actions); i++) {
+        for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
             if (bindings[i].code == event.xkey.keycode && bindings[i].modifiers == state) {
-                dispatch(actions[i]);
+                dispatch(hotkey_actions[i]);
                 break;
             }
         }
@@ -140,6 +142,7 @@ static gboolean on_key(int fd, GIOCondition condition, gpointer data)
 /* 使用独立连接监听全局热键，以便后台和 GTK 主循环使用同一套实现。 */
 gboolean hotkeys_open(HotkeyAction action, GError **error)
 {
+    if (is_wayland_session()) return TRUE;
     display = XOpenDisplay(NULL);
     if (!display) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "无法连接 X11 桌面。");

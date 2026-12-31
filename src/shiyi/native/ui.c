@@ -11,6 +11,10 @@ static GtkWidget *window, *dialog, *welcome, *welcome_hint, *dismiss;
 static GtkWidget *input, *output, *status, *submit, *pin, *direction;
 static json_object *settings;
 static guint idle_timer;
+static GtkWidget *clipboard_window;
+static guint focus_timer;
+static gint64 focus_deadline;
+static gboolean had_focus;
 static const char *directions[] = { "自动中英互译", "译成简体中文", "译成英文" };
 
 static void dispatch(const char *command);
@@ -45,7 +49,7 @@ void report_autostart(void)
 /* 只在内存中传递当前会话，配置和密钥不经过管道。 */
 static gboolean release_if_idle(gpointer data)
 {
-    if (capturing() || translating() || dialog) return G_SOURCE_CONTINUE;
+    if (capturing() || translating() || dialog || focus_timer) return G_SOURCE_CONTINUE;
     g_autofree char *original = buffer_text(input);
     g_autofree char *translated = buffer_text(output);
     g_autoptr(json_object) session = json_object_new_object();
@@ -61,17 +65,19 @@ static gboolean release_if_idle(gpointer data)
 /* 首次从热键进入截图再取消时，主窗口可能从未显示，也要计时退出。 */
 static gboolean hide_window(void)
 {
+    if (!clipboard_window) g_clear_handle_id(&focus_timer, g_source_remove);
     gtk_widget_hide(window);
+    had_focus = FALSE;
     if (!idle_timer) idle_timer = g_timeout_add(300000, release_if_idle, NULL);
     return TRUE;
 }
 
-/* 使用服务器时间戳让全局热键唤起的窗口能够获取输入焦点。 */
+/* X11 使用服务器时间戳，Wayland 由合成器决定是否允许激活窗口。 */
 static void present(GtkWidget *widget)
 {
     gtk_widget_show_all(widget);
-    guint32 time = gdk_x11_get_server_time(gtk_widget_get_window(widget));
-    gtk_window_present_with_time(GTK_WINDOW(widget), time);
+    if (is_wayland_session()) gtk_window_present(GTK_WINDOW(widget));
+    else gtk_window_present_with_time(GTK_WINDOW(widget), gdk_x11_get_server_time(gtk_widget_get_window(widget)));
 }
 
 /* GTK 窗口尺寸不含自绘标题栏。将它计入可见高度，排除四周的透明阴影。 */
@@ -100,7 +106,7 @@ static void show_input(void)
     gtk_widget_grab_focus(input);
 }
 
-/* GNOME 拖动标题栏时会暂时抓取键盘，GTK 此时报告失活，但 X11 焦点仍在浮窗上。 */
+/* 拖动时 GNOME 会暂时抓取键盘，按各自桌面保留的窗口激活状态判断是否真的离开。 */
 static gboolean hide_if_inactive(gpointer data)
 {
     if (!gtk_widget_get_visible(window) || gtk_window_is_active(GTK_WINDOW(window)) ||
@@ -108,6 +114,10 @@ static gboolean hide_if_inactive(gpointer data)
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(direction))) return G_SOURCE_REMOVE;
 
     GdkWindow *toplevel = gtk_widget_get_window(window);
+    if (is_wayland_session()) {
+        if (had_focus && !(gdk_window_get_state(toplevel) & GDK_WINDOW_STATE_FOCUSED)) hide_window();
+        return G_SOURCE_REMOVE;
+    }
     Window focus;
     int revert;
     XGetInputFocus(GDK_WINDOW_XDISPLAY(toplevel), &focus, &revert);
@@ -118,7 +128,16 @@ static gboolean hide_if_inactive(gpointer data)
 /* 只监听顶层窗口的激活状态，切换文本框不会收起浮窗。 */
 static void active_changed(GObject *widget, GParamSpec *spec, gpointer data)
 {
-    if (!gtk_window_is_active(GTK_WINDOW(window))) g_idle_add(hide_if_inactive, NULL);
+    if (gtk_window_is_active(GTK_WINDOW(window))) had_focus = TRUE;
+    else g_idle_add(hide_if_inactive, NULL);
+}
+
+/* Wayland 的键盘离开和窗口失活可能分开发送，等桌面确认失活后再检查一次。 */
+static gboolean window_state_changed(GtkWidget *widget, GdkEventWindowState *event, gpointer data)
+{
+    if ((event->changed_mask & GDK_WINDOW_STATE_FOCUSED) && !(event->new_window_state & GDK_WINDOW_STATE_FOCUSED))
+        g_idle_add(hide_if_inactive, NULL);
+    return FALSE;
 }
 
 /* 只追加本次收到的文本，不复制之前的整段译文，不移动用户选区。 */
@@ -195,9 +214,13 @@ static void preview_ocr_result(const char *text, const char *error)
     show_status(text ? "识别完成，可编辑后复制原文。" : "已取消截图。");
 }
 
-/* 由 xclip 持有 CLIPBOARD，界面空闲退出后仍能粘贴。 */
+/* Wayland 上手动复制时窗口已有焦点。X11 仍由 xclip 在界面退出后持有文字。 */
 static gboolean copy_source_text(const char *text)
 {
+    if (is_wayland_session()) {
+        gtk_clipboard_set_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), text, -1);
+        return TRUE;
+    }
     /* 后台通过标准输出的 EOF 判断界面退出，不能让 xclip 继承这条管道。 */
     GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
                              G_SUBPROCESS_FLAGS_STDERR_SILENCE;
@@ -213,10 +236,61 @@ static gboolean copy_source_text(const char *text)
     return TRUE;
 }
 
-/* 全局纯 OCR 快捷键仍静默复制，不打断当前会话。 */
+/* Wayland 只请求 PRIMARY，不把用户先前复制的内容作为缺失选区的替代。 */
+static void selection_received(GtkClipboard *clipboard, const char *text, gpointer data)
+{
+    if (!gtk_widget_get_visible(window)) return;
+    if (!text || !text[strspn(text, " \t\r\n")]) {
+        show_status("未获取到选中文字，请手动粘贴。");
+        return;
+    }
+    replace_text(input, text);
+    start_translation();
+}
+
+/* GNOME 会拒绝未聚焦客户端的剪贴板操作。等到焦点生效，超时则让用户手动操作。 */
+static gboolean clipboard_ready(gpointer data)
+{
+    const char *text = data;
+    GtkWidget *target = text ? clipboard_window : window;
+    gboolean active = gtk_window_is_active(GTK_WINDOW(target));
+    if (!active && g_get_monotonic_time() < focus_deadline) return G_SOURCE_CONTINUE;
+    focus_timer = 0;
+    if (text) {
+        if (active) copy_source_text(text);
+        gtk_widget_destroy(clipboard_window);
+        clipboard_window = NULL;
+        if (!active) {
+            log_event("clipboard.error", "wayland focus");
+            show_input();
+            replace_text(input, text);
+            show_status("自动复制受限，请点击「复制原文」。");
+        }
+    } else if (active) {
+        gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_PRIMARY), selection_received, NULL);
+    } else show_status("未获取到选中文字，请手动粘贴。");
+    return G_SOURCE_REMOVE;
+}
+
+/* 只在用户主动请求纯 OCR 时短暂映射透明窗口，避免显示或覆盖原来的翻译会话。 */
+static void wayland_clipboard(const char *ocr_text)
+{
+    if (ocr_text) {
+        clipboard_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+        gtk_window_set_decorated(GTK_WINDOW(clipboard_window), FALSE);
+        gtk_window_set_default_size(GTK_WINDOW(clipboard_window), 1, 1);
+        gtk_widget_set_opacity(clipboard_window, 0);
+        present(clipboard_window);
+    } else show_input();
+    focus_deadline = g_get_monotonic_time() + 1500 * G_TIME_SPAN_MILLISECOND;
+    focus_timer = g_timeout_add_full(G_PRIORITY_DEFAULT, 40, clipboard_ready, g_strdup(ocr_text), g_free);
+}
+
+/* 全局纯 OCR 只复制识别结果，绝不进入翻译流程。 */
 static void copy_ocr_result(const char *text, const char *error)
 {
     if (error) captured(NULL, error);
+    else if (text && is_wayland_session()) wayland_clipboard(text);
     else if (text) copy_source_text(text);
 }
 
@@ -281,11 +355,11 @@ static void save_preference(const char *key, json_object *value)
     }
 }
 
-/* 置顶立即生效，隐藏窗口时仍可在下次唤起恢复。 */
+/* Wayland 只控制失焦隐藏，沿用同一项用户偏好。 */
 static void pin_changed(GtkToggleButton *button, gpointer data)
 {
     gboolean active = gtk_toggle_button_get_active(button);
-    gtk_window_set_keep_above(GTK_WINDOW(window), active);
+    if (!is_wayland_session()) gtk_window_set_keep_above(GTK_WINDOW(window), active);
     save_preference("IsPinned", json_object_new_boolean(active));
 }
 
@@ -322,12 +396,24 @@ static void dismiss_welcome(void)
     update_welcome();
 }
 
+/* Wayland 的默认窗口装饰会为关闭图标加载 SVG 库。对话框已有取消按钮和 Esc。 */
+static void track_dialog(void)
+{
+    if (is_wayland_session()) {
+        GtkWidget *bar = gtk_header_bar_new();
+        gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(bar), FALSE);
+        gtk_header_bar_set_custom_title(GTK_HEADER_BAR(bar), gtk_label_new(gtk_window_get_title(GTK_WINDOW(dialog))));
+        gtk_window_set_titlebar(GTK_WINDOW(dialog), bar);
+    }
+    g_signal_connect(dialog, "destroy", G_CALLBACK(gtk_widget_destroyed), &dialog);
+}
+
 /* 单独保持设置对话框引用，避免重复弹窗和误判失焦。 */
 static void open_settings(void)
 {
     if (!dialog) {
         dialog = settings_dialog(GTK_WINDOW(window), &settings);
-        g_signal_connect(dialog, "destroy", G_CALLBACK(gtk_widget_destroyed), &dialog);
+        track_dialog();
         g_signal_connect_swapped(dialog, "destroy", G_CALLBACK(update_welcome), NULL);
     }
     present(dialog);
@@ -339,12 +425,51 @@ static void take_screenshot(void)
     dispatch("screenshot");
 }
 
+/* 只有明确继续后才记住提示。首次从快捷键进入再取消时，也启动空闲回收。 */
+static void screenshot_notice_response(GtkDialog *notice, int response, gpointer data)
+{
+    CaptureResult complete = data;
+    gtk_widget_destroy(GTK_WIDGET(notice));
+    if (response != GTK_RESPONSE_ACCEPT) {
+        if (!gtk_widget_get_visible(window)) hide_window();
+        return;
+    }
+    save_preference("WaylandScreenshotNoticeSeen", json_object_new_boolean(TRUE));
+    hide_window();
+    capture_text(CAPTURE_AFTER_HIDE, complete);
+}
+
+/* 三种入口共享首次提示，避免第一次截图后用户才发现系统留存了图片。 */
+static void start_screenshot(CaptureResult complete)
+{
+    if (is_wayland_session() &&
+        !json_object_get_boolean(json_object_object_get(settings, "WaylandScreenshotNoticeSeen"))) {
+        dialog = gtk_dialog_new_with_buttons("拾译 · 首次使用 Wayland 截图", GTK_WINDOW(window),
+            GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "取消", GTK_RESPONSE_CANCEL,
+            "继续截图", GTK_RESPONSE_ACCEPT, NULL);
+        GtkWidget *description = gtk_label_new(
+            "在系统截图界面框选文字，按 Enter 确认，Esc 取消。\n\n"
+            "GNOME 会保存截图并将图片写入剪贴板。\n"
+            "拾译在本机识别，只有翻译时才发送文字。");
+        GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+        gtk_container_set_border_width(GTK_CONTAINER(content), 16);
+        gtk_box_set_spacing(GTK_BOX(content), 16);
+        gtk_container_add(GTK_CONTAINER(content), description);
+        gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+        track_dialog();
+        g_signal_connect(dialog, "response", G_CALLBACK(screenshot_notice_response), complete);
+        present(dialog);
+        return;
+    }
+    gboolean was_visible = gtk_widget_get_visible(window);
+    hide_window();
+    capture_text(was_visible ? CAPTURE_AFTER_HIDE : CAPTURE_SCREEN, complete);
+}
+
 /* 试用与截图翻译共用框选和识别，完成后不调用翻译接口。 */
 static void try_ocr(void)
 {
-    if (capturing()) return;
-    hide_window();
-    capture_text(TRUE, preview_ocr_result);
+    if (!capturing() && !focus_timer) start_screenshot(preview_ocr_result);
 }
 
 /* 提示只覆盖空输入框，不参与选区、复制和翻译请求。 */
@@ -423,11 +548,11 @@ static void build_header(void)
     atk_object_set_name(gtk_widget_get_accessible(close), "收起窗口");
     gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), close);
     gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), action_button("设置", G_CALLBACK(open_settings)));
-    pin = gtk_toggle_button_new_with_label("置顶");
+    pin = gtk_toggle_button_new_with_label(is_wayland_session() ? "保持显示" : "置顶");
     gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), pin);
     gboolean pinned = json_object_get_boolean(json_object_object_get(settings, "IsPinned"));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pin), pinned);
-    gtk_window_set_keep_above(GTK_WINDOW(window), pinned);
+    if (!is_wayland_session()) gtk_window_set_keep_above(GTK_WINDOW(window), pinned);
     g_signal_connect(pin, "toggled", G_CALLBACK(pin_changed), NULL);
 }
 
@@ -525,7 +650,7 @@ static void build_window(void)
     window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_widget_set_name(window, "shiyi");
     gtk_window_set_title(GTK_WINDOW(window), "拾译");
-    gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
+    if (!is_wayland_session()) gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
     gtk_window_set_default_size(GTK_WINDOW(window), 560, 520);
     gtk_widget_set_size_request(window, 440, 400);
     build_header();
@@ -540,7 +665,8 @@ static void build_window(void)
     gtk_widget_set_name(result, "result");
     gtk_box_pack_start(GTK_BOX(box), result, TRUE, TRUE, 0);
     build_result(result);
-    g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
+    if (is_wayland_session()) g_signal_connect(window, "window-state-event", G_CALLBACK(window_state_changed), NULL);
+    else g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
     g_signal_connect(window, "key-press-event", G_CALLBACK(on_key), NULL);
     g_signal_connect(window, "notify::is-active", G_CALLBACK(active_changed), NULL);
     g_signal_connect_swapped(window, "delete-event", G_CALLBACK(hide_window), NULL);
@@ -562,7 +688,7 @@ static void dispatch(const char *command)
         report_autostart();
         return;
     }
-    if (capturing()) return;
+    if (capturing() || focus_timer) return;
     if (dialog) {
         present(dialog);
         return;
@@ -572,11 +698,11 @@ static void dispatch(const char *command)
     else if (g_str_equal(command, "settings")) {
         show_input();
         open_settings();
-    } else if (g_str_equal(command, "selection")) capture_text(FALSE, captured);
-    else if (copy_only || g_str_equal(command, "screenshot")) {
-        hide_window();
-        capture_text(TRUE, copy_only ? copy_ocr_result : captured);
-    }
+    } else if (g_str_equal(command, "selection")) {
+        if (is_wayland_session()) wayland_clipboard(NULL);
+        else capture_text(CAPTURE_SELECTION, captured);
+    } else if (copy_only || g_str_equal(command, "screenshot"))
+        start_screenshot(copy_only ? copy_ocr_result : captured);
 }
 
 /* 托盘退出或管道 EOF 都要结束界面，避免后台消失后遗留窗口。 */
@@ -616,21 +742,7 @@ static void initialize(const char *snapshot)
     }
     if (!hotkeys_open(dispatch, &error) || !hotkeys_apply(settings, &error))
         show_status(error->message);
-    log_event("application.start", "x11");
-}
-
-/* 此入口也会在 Wayland 下运行，不能初始化热键、截图或读取后台管道。 */
-static int show_session_help(void)
-{
-    GtkWidget *notice = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
-        GTK_BUTTONS_CLOSE, "拾译需要 X11 桌面");
-    gtk_window_set_title(GTK_WINDOW(notice), "拾译 · 桌面兼容性");
-    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(notice),
-        "当前版本暂不支持 Wayland。请保存工作并注销，在登录界面选择用户，"
-        "点击齿轮并选择“Ubuntu on Xorg”，再登录并打开拾译。");
-    gtk_dialog_run(GTK_DIALOG(notice));
-    gtk_widget_destroy(notice);
-    return 1;
+    log_event("application.start", is_wayland_session() ? "wayland" : "x11");
 }
 
 /* GTK 和网络运行库只加载到按需创建的界面进程。 */
@@ -639,8 +751,8 @@ int main(int argc, char **argv)
     g_set_prgname("shiyi");
     g_set_application_name("拾译");
     setvbuf(stdout, NULL, _IOLBF, 0);
+    gdk_set_allowed_backends(is_wayland_session() ? "wayland" : "x11");
     gtk_init(&argc, &argv);
-    if (g_strcmp0(argv[1], "--session-help") == 0) return show_session_help();
     g_autoptr(GInputStream) pipe = g_unix_input_stream_new(0, FALSE);
     g_autoptr(GDataInputStream) commands = g_data_input_stream_new(pipe);
     g_autofree char *snapshot = g_data_input_stream_read_line(commands, NULL, NULL, NULL);

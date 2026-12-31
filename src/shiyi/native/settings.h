@@ -13,6 +13,7 @@ G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_object, json_object_put)
 
 extern const char *const hotkey_names[4];
 
+gboolean is_wayland_session(void);
 const char *json_text(json_object *object, const char *key);
 void set_text(json_object *object, const char *key, const char *text);
 gboolean uses_microsoft(json_object *settings);

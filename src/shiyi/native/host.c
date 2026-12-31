@@ -1,14 +1,11 @@
 #include "hotkeys.h"
 #include "tray.h"
-#include <errno.h>
 #include <signal.h>
 #include <locale.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 static GApplication *application;
-static gboolean background;
 static gboolean quitting;
 static GSubprocess *ui;
 static char *session;
@@ -16,6 +13,7 @@ static char *session;
 /* 界面退出时重新读取已保存的快捷键，后台只保留键码和会话。 */
 static void grab_keys(void)
 {
+    if (is_wayland_session()) return;
     g_autoptr(GError) error = NULL;
     g_autoptr(json_object) settings = settings_load(&error);
     if (!settings || !hotkeys_apply(settings, &error))
@@ -108,7 +106,7 @@ static void dispatch(const char *command)
     send_line(command);
 }
 
-/* 只有主实例连接 X11 和托盘，其他实例通过会话总线唤起它。 */
+/* 只有主实例连接桌面和托盘，其他实例通过会话总线唤起它。 */
 static void startup(GApplication *app, gpointer data)
 {
     g_autoptr(GError) error = NULL;
@@ -116,45 +114,53 @@ static void startup(GApplication *app, gpointer data)
     g_application_hold(app);
     g_autofree char *executable = program_path("shiyi");
     tray_start(g_application_get_dbus_connection(app), executable, autostart_enabled(), dispatch);
-    if (background) grab_keys();
+    grab_keys();
 }
 
-/* 登录自启只跳过第一次激活，以后从应用菜单启动均唤起输入窗口。 */
-static void activate(GApplication *app, gpointer data)
+/* 桌面快捷键每次启动一个短命令，由主实例分发给已有窗口或新建的界面进程。 */
+static int command_line(GApplication *app, GApplicationCommandLine *line, gpointer data)
 {
-    if (background) background = FALSE;
-    else dispatch("input");
-}
-
-/* 应用菜单看不到标准错误。手动打开时让界面进程解释限制，自启时避免弹窗。 */
-static int unsupported_session(void)
-{
-    g_printerr("拾译需要 X11 会话，请在登录时选择 Ubuntu on Xorg。\n");
-    if (!background) {
-        g_autofree char *path = program_path("shiyi-ui");
-        execl(path, path, "--session-help", (char *)NULL);
-        g_warning("无法显示会话提示：%s", g_strerror(errno));
+    int count;
+    g_auto(GStrv) args = g_application_command_line_get_arguments(line, &count);
+    if (count == 1) {
+        dispatch("input");
+        return 0;
     }
+    if (count == 2 && g_str_has_prefix(args[1], "--")) {
+        const char *action = args[1] + 2;
+        if (g_str_equal(action, "background")) return 0;
+        for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
+            if (g_str_equal(action, hotkey_actions[i])) {
+                dispatch(action);
+                return 0;
+            }
+        }
+    }
+    g_application_command_line_printerr(line, "用法：shiyi [--input | --screenshot | --ocr-copy | --selection | --background]\n");
+    if (!g_application_command_line_get_is_remote(line)) g_application_quit(app);
     return 1;
 }
 
-/* 沿用配置目录与 DISPLAY 派生的单实例名称，兼容已有桌面入口。 */
+/* X11 沿用原有单实例名称，原生 Wayland 按其显示套接字区分会话。 */
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
     umask(0077);
-    background = g_strv_contains((const char *const *)argv, "--background");
-    if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") != 0) return unsupported_session();
+    if (!is_wayland_session() && g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") != 0) {
+        g_printerr("拾译需要 X11 或 Wayland 图形会话。\n");
+        return 1;
+    }
     g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "shiyi", NULL);
-    g_autofree char *identity = g_strconcat(dir, "|", g_getenv("DISPLAY"), NULL);
+    const char *display = g_getenv(is_wayland_session() ? "WAYLAND_DISPLAY" : "DISPLAY");
+    g_autofree char *identity = g_strconcat(dir, "|", display, NULL);
     g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
     g_autofree char *suffix = g_ascii_strup(digest, 20);
     g_autofree char *name = g_strconcat("io.github.SerendipityOne.Shiyi.i", suffix, NULL);
     signal(SIGPIPE, SIG_IGN);
-    application = g_application_new(name, G_APPLICATION_DEFAULT_FLAGS);
+    application = g_application_new(name, G_APPLICATION_HANDLES_COMMAND_LINE);
     g_signal_connect(application, "startup", G_CALLBACK(startup), NULL);
-    g_signal_connect(application, "activate", G_CALLBACK(activate), NULL);
-    int status = g_application_run(application, 1, argv);
+    g_signal_connect(application, "command-line", G_CALLBACK(command_line), NULL);
+    int status = g_application_run(application, argc, argv);
     g_free(session);
     g_object_unref(application);
     return status;
