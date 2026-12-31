@@ -26,7 +26,7 @@ def main():
     if not args.apply:
         print('尚未安装。确认后添加 --apply 执行。')
         return
-    shutil.copytree(source, target)
+    shutil.copytree(source, target, symlinks=True)
     executable = desktop_quote(str(target / 'STranslate.Linux'))
     common = MARKER + '[Desktop Entry]\nType=Application\nName=STranslate Linux\nTerminal=false\n'
     desktop.parent.mkdir(parents=True, exist_ok=True)
@@ -39,10 +39,10 @@ def main():
 
 def validate(source, destinations):
     """确认运行包包含可执行的启动器和待机后台，再检查桌面依赖与安装目标。"""
-    programs = (source / 'STranslate.Linux', source / 'stranslate-host')
-    if not all(path.is_file() and os.access(path, os.X_OK) for path in programs) or not (source / 'libhostfxr.so').is_file():
-        raise SystemExit('缺少自包含运行包，请先执行 bash scripts/build.sh。')
-    for tool in ('xclip', 'import', 'convert', 'tesseract', 'desktop-file-validate'):
+    programs = (source / 'STranslate.Linux', source / 'stranslate-host', source / 'stranslate-ui')
+    if not all(path.is_file() and os.access(path, os.X_OK) for path in programs):
+        raise SystemExit('原生运行包不完整，请先执行 bash scripts/build.sh。')
+    for tool in ('xclip', 'tesseract', 'desktop-file-validate'):
         if shutil.which(tool) is None:
             raise SystemExit(f'缺少运行/安装工具：{tool}。请自行安装后重试。')
     languages = subprocess.check_output(['tesseract', '--list-langs'], text=True).splitlines()

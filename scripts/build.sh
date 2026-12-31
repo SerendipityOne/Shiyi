@@ -2,21 +2,25 @@
 set -euo pipefail
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$project_root"
-bash scripts/dotnet.sh restore src/STranslate.Linux/STranslate.Linux.csproj --locked-mode -p:SelfContained=true
-bash scripts/dotnet.sh publish src/STranslate.Linux/STranslate.Linux.csproj -c Release \
-    --no-restore --self-contained true -p:DebugType=None -o .artifacts/linux-x64
-cp LICENSE .artifacts/linux-x64/LICENSE
-cp THIRD-PARTY-NOTICES.md .artifacts/linux-x64/THIRD-PARTY-NOTICES.md
-cp docs/running.md .artifacts/linux-x64/README.md
-cp work/nuget/microsoft.netcore.app.runtime.linux-x64/10.0.14/LICENSE.TXT .artifacts/linux-x64/DOTNET-LICENSE.TXT
-cp work/nuget/microsoft.netcore.app.runtime.linux-x64/10.0.14/THIRD-PARTY-NOTICES.TXT .artifacts/linux-x64/DOTNET-THIRD-PARTY-NOTICES.TXT
-mkdir -p .artifacts/linux-x64/licenses
-cp licenses/avalonia.txt .artifacts/linux-x64/licenses/avalonia.txt
-cp licenses/microcom.txt .artifacts/linux-x64/licenses/microcom.txt
-cp licenses/tmds-dbus.txt .artifacts/linux-x64/licenses/tmds-dbus.txt
-cp work/nuget/communitytoolkit.mvvm/8.4.2/License.md .artifacts/linux-x64/licenses/communitytoolkit.md
-cp work/nuget/skiasharp.nativeassets.linux/2.88.9/LICENSE.txt .artifacts/linux-x64/licenses/skiasharp.txt
-cp work/nuget/skiasharp.nativeassets.linux/2.88.9/THIRD-PARTY-NOTICES.txt .artifacts/linux-x64/licenses/skiasharp-notices.txt
-cp work/nuget/harfbuzzsharp.nativeassets.linux/8.3.1.1/LICENSE.txt .artifacts/linux-x64/licenses/harfbuzzsharp.txt
-cp work/nuget/harfbuzzsharp.nativeassets.linux/8.3.1.1/THIRD-PARTY-NOTICES.txt .artifacts/linux-x64/licenses/harfbuzzsharp-notices.txt
-printf '运行包：%s/.artifacts/linux-x64/STranslate.Linux\n' "$project_root"
+src=src/STranslate.Linux/native
+out=.artifacts/linux-x64
+flags=(-std=c11 -O2 -Wall -Wextra -Wno-unused-parameter)
+common=("$src/settings.c" "$src/hotkeys.c")
+# 旧自包含构建含整套 .NET 库，移到独立目录以免混入原生运行包。
+if [[ -f "$out/libhostfxr.so" ]]; then
+    previous=$(mktemp -d .artifacts/previous-build.XXXXXXXX)
+    mv "$out" "$previous/linux-x64"
+    printf '旧构建已移至 %s/linux-x64\n' "$previous"
+fi
+mkdir -p "$out/Assets"
+# 后台只链接待机所需的库，GTK 和 HTTP 客户端由界面进程按需加载。
+host_flags=$(pkg-config --cflags --libs gio-2.0 x11 json-c)
+ui_flags=$(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 x11 libsoup-3.0 json-c)
+cc "${flags[@]}" "${common[@]}" "$src/host.c" "$src/tray.c" -o "$out/stranslate-host" $host_flags
+cc "${flags[@]}" "${common[@]}" "$src/ui.c" "$src/editor.c" "$src/capture.c" \
+    "$src/translation.c" -o "$out/stranslate-ui" $ui_flags
+ln -sfn stranslate-host "$out/STranslate.Linux"
+cp src/STranslate.Linux/Assets/app.svg "$out/Assets/"
+cp LICENSE THIRD-PARTY-NOTICES.md "$out/"
+cp docs/running.md "$out/README.md"
+printf '运行包：%s/%s/STranslate.Linux\n' "$project_root" "$out"

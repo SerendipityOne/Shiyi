@@ -8,16 +8,16 @@
 
 原项目：[STranslate](https://github.com/STranslate/STranslate)，采用 MIT 许可证，原版权声明归 zggsong。感谢原作者及贡献者。
 
-本工程参考了上游的翻译协议和 MVVM 实践，参考基线为 [75f616a257bcf34d78d8929152fb579886d1d8e5](https://github.com/STranslate/STranslate/tree/75f616a257bcf34d78d8929152fb579886d1d8e5)。Linux 界面、X11 热键、PRIMARY 取词、截图 OCR 和桌面集成在本仓库实现；此版本不代表上游官方发布，也不提供上游 WPF 插件兼容性。
+本工程参考了上游的翻译协议，参考基线为 [75f616a257bcf34d78d8929152fb579886d1d8e5](https://github.com/STranslate/STranslate/tree/75f616a257bcf34d78d8929152fb579886d1d8e5)。本仓库使用 C 和 GTK 3 实现 Linux 界面、X11 热键、PRIMARY 取词、截图 OCR 和桌面集成。
 
 ## 功能
 
 - 输入或粘贴文本，流式显示译文，支持停止与复制。
 - 自动中英互译，也可指定译成简体中文或英文。
-- 全局快捷键读取 X11 PRIMARY 选区，不模拟 Ctrl+C、不覆盖 CLIPBOARD。
-- 框选截图后在本机执行 Tesseract OCR，再翻译识别文字。
+- 取词快捷键读取 X11 PRIMARY 选区，不模拟 Ctrl+C、不覆盖 CLIPBOARD。
+- 框选截图后在本机执行 Tesseract OCR，可选择翻译或仅复制识别文字。
 - 原文“去换行”：直接删除换行符，不补空格、不修改译文、不自动翻译。
-- 鼠标附近浮窗、失焦隐藏、置顶、托盘、单实例和登录自启。
+- 浮窗在鼠标所在屏幕居中显示，自动聚焦原文框，支持失焦隐藏、置顶、托盘、单实例和登录自启。
 
 ```text
 STranslate                         [置顶] [设置]
@@ -32,14 +32,15 @@ STranslate                         [置顶] [设置]
 | --- | --- |
 | 打开输入窗口 | Ctrl+Alt+Space |
 | 翻译选中文字 | Ctrl+Alt+G |
-| 框选截图 OCR | Ctrl+Alt+O |
+| 截图 OCR 并翻译 | Ctrl+Alt+O |
+| 截图 OCR 并复制（不翻译） | Ctrl+Alt+E |
 | 提交 / 停止翻译 | Ctrl+Enter 或翻译 / 停止按钮 |
 | 收起浮窗 / 取消截图 | Esc |
 | 退出应用 | 托盘 → 退出程序 |
 
 关闭按钮会隐藏浮窗，已发出的翻译可在后台完成，完成后不会自行弹窗。置顶阻止失焦隐藏，Esc 仍可收起。热键可在设置中修改。
 
-浮窗连续隐藏 5 分钟且没有正在进行的操作时，界面进程退出。此时只有原生后台 `stranslate-host` 常驻，负责托盘、全局热键和单实例唤起。再次打开时会重新启动界面，恢复原文、译文和翻译状态。当前会话只在内存中保留，托盘退出后清除。
+浮窗连续隐藏 5 分钟且没有正在进行的操作时，界面进程 `stranslate-ui` 退出。此时只有原生后台 `stranslate-host` 常驻，负责托盘、全局热键和单实例唤起。再次打开时会重新启动界面，恢复原文、译文和翻译状态。当前会话只在内存中保留，托盘退出后清除。
 
 ## 适用环境与依赖
 
@@ -47,9 +48,8 @@ STranslate                         [置顶] [设置]
 
 运行依赖：
 
-- 常见 Linux 桌面图形库，包括 X11、Fontconfig 等 Avalonia 运行依赖。
+- X11、GTK 3、libsoup 3、GLib 的 TLS 后端（Ubuntu 的 `glib-networking`）和 json-c。
 - `xclip`。
-- ImageMagick 的 `import` 和 `convert`。
 - Tesseract，以及 `eng`、`chi_sim`、`chi_tra` 语言数据。
 - GNOME 的 GLib/GIO、D-Bus 会话总线和 AppIndicator 扩展，用于单实例和托盘。
 
@@ -69,7 +69,7 @@ tar -xzf STranslate-linux-x64.tar.gz
 ./linux-x64/STranslate.Linux
 ```
 
-运行包自带 .NET 运行时，不需要另装全局 .NET。请保留整个解压目录；若从这里启用登录自启，请将它放在长期保留的位置。
+请保留整个解压目录，包括 `STranslate.Linux` 入口和它指向的 `stranslate-host`。若从这里启用登录自启，请将它放在长期保留的位置。
 
 打开“设置”填写自己的 API Key。默认值为：
 
@@ -81,9 +81,7 @@ tar -xzf STranslate-linux-x64.tar.gz
 
 ## 从源码构建
 
-准备 [Microsoft .NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) **10.0.403**，版本由 `global.json` 固定。当前依赖为 Avalonia 11.3.22、CommunityToolkit.Mvvm 8.4.2，NuGet 依赖使用锁文件。
-
-构建时会一并编译原生后台。Ubuntu 24.04 需要 `cc`、`pkg-config`、`libglib2.0-dev` 和 `libx11-dev`。
+Ubuntu 24.04 构建需要 `cc`、`pkg-config`、`libglib2.0-dev`、`libx11-dev`、`libgtk-3-dev`、`libsoup-3.0-dev` 和 `libjson-c-dev`。
 
 ```bash
 git clone https://github.com/SerendipityOne/STranslate-Linux.git
@@ -92,7 +90,7 @@ bash scripts/build.sh
 ./.artifacts/linux-x64/STranslate.Linux
 ```
 
-脚本优先使用可选的 `work/dotnet` SDK，否则调用系统 PATH 中的匹配 SDK。NuGet 缓存位于 `work/nuget`，自包含产物位于 `.artifacts/linux-x64/`；这些构建产物不进入 Git。
+脚本将原生后台和界面编译到 `.artifacts/linux-x64/`。首次从 .NET 版迁移时，脚本会把原构建目录移至 `.artifacts/previous-build.*/linux-x64/`。
 
 ## 用户级安装、自启与回退
 
@@ -119,9 +117,11 @@ python3 scripts/install.py --apply
 
 配置位于 `~/.config/stranslate-linux/settings.json`：目录权限 `0700`、文件权限 `0600`。密钥以明文保存在受文件权限保护的配置中，并未加密或接入系统密钥环。
 
-不保存翻译历史。日志仅记录阶段、耗时、HTTP 状态和异常类型，约 1 MiB 后滚动一次。截图和裁片仅在本机临时处理，结束后清理；翻译会把待译文字发送到设置中的接口，不上传图片。
+不保存翻译历史。日志仅记录阶段、耗时、HTTP 状态和异常类型，约 1 MiB 后滚动一次。框选时 X11 在本机暂存整屏画面，选区通过管道传给 Tesseract，翻译接口只接收待译文字。
 
-输入或粘贴后需主动提交；取词和 OCR 成功后直接翻译。只有“复制译文”主动写入 CLIPBOARD。没有有效 PRIMARY 时提示手动粘贴，不读取旧剪贴板代替选区。
+输入或粘贴后需主动提交。取词和截图翻译成功获取文字后直接翻译。没有有效 PRIMARY 时提示手动粘贴，不读取旧剪贴板代替选区。
+
+“截图 OCR 并复制”无需 API Key，识别成功后直接写入 CLIPBOARD，不弹出翻译窗口，也不发送翻译请求。取消或识别失败会保留原剪贴板内容。界面退出后仍可粘贴，直到下一次复制时 `xclip` 交出剪贴板并退出。
 
 错误、截断和缺少完整结束标记不会显示为翻译成功，也不自动重试。停止仅取消客户端读取，不保证服务端停止处理或计费。
 
@@ -131,4 +131,4 @@ python3 scripts/install.py --apply
 
 “自用”描述项目的维护定位，不附加禁止商用或禁止再分发等限制；具体权利及无担保条款以 MIT 许可证为准。
 
-第三方组件保留各自许可，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。运行包附带 .NET、Avalonia、CommunityToolkit、SkiaSharp、HarfBuzzSharp、MicroCom 和 Tmds.DBus 的相关许可文本。
+第三方组件保留各自许可，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
