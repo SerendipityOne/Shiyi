@@ -29,6 +29,12 @@ void set_text(json_object *object, const char *key, const char *text)
     json_object_object_add(object, key, json_object_new_string(text));
 }
 
+/* 引导和请求使用同一项已保存的服务选择，不根据密钥猜测。 */
+gboolean uses_microsoft(json_object *settings)
+{
+    return g_str_equal(json_text(settings, "Provider"), PROVIDER_MICROSOFT);
+}
+
 /* 明文 HTTP 只允许回环地址，保持原有本地服务兼容性。 */
 static gboolean endpoint_valid(const char *endpoint)
 {
@@ -45,11 +51,16 @@ static gboolean endpoint_valid(const char *endpoint)
 /* 文件和设置对话框共用同一个入口，方向值与旧版枚举顺序一致。 */
 gboolean settings_validate(json_object *settings, GError **error)
 {
+    const char *provider = json_text(settings, "Provider");
     const char *endpoint = json_text(settings, "Endpoint");
     const char *model = json_text(settings, "Model");
     json_object *direction = json_object_object_get(settings, "Direction");
     const char *message = NULL;
-    if (!endpoint || !endpoint_valid(endpoint))
+    if (!provider || (!g_str_equal(provider, PROVIDER_CHAT) && !g_str_equal(provider, PROVIDER_MICROSOFT)))
+        message = "翻译服务无效。";
+    else if (!json_object_is_type(json_object_object_get(settings, "MicrosoftGuideDismissed"), json_type_boolean))
+        message = "微软翻译引导选项的配置格式无效。";
+    else if (!endpoint || !endpoint_valid(endpoint))
         message = "请填写完整的 HTTPS 接口地址，本地回环服务也可使用 HTTP。";
     else if (!model || !*model || strspn(model, " \t\r\n") == strlen(model))
         message = "请填写模型名称。";
@@ -82,11 +93,15 @@ json_object *settings_load(GError **error)
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "配置文件格式无效，原文件已保留。");
             return NULL;
         }
-    } else settings = json_object_new_object();
+    } else {
+        /* 只有全新安装默认使用微软，旧配置即使缺少密钥也不改变文字的发送目的地。 */
+        settings = json_object_new_object();
+        set_text(settings, "Provider", PROVIDER_MICROSOFT);
+    }
 
-    const char *names[] = { "Endpoint", "Model", "ApiKey",
+    const char *names[] = { "Provider", "Endpoint", "Model", "ApiKey",
                             hotkey_names[0], hotkey_names[1], hotkey_names[2], hotkey_names[3] };
-    const char *defaults[] = { "https://api.deepseek.com/chat/completions", "deepseek-v4-flash", "",
+    const char *defaults[] = { PROVIDER_CHAT, "https://api.deepseek.com/chat/completions", "deepseek-v4-flash", "",
                                "Ctrl+Alt+Space", "Ctrl+Alt+G", "Ctrl+Alt+O", "Ctrl+Alt+E" };
     for (size_t i = 0; i < G_N_ELEMENTS(names); i++)
         if (!json_object_object_get_ex(settings, names[i], NULL)) set_text(settings, names[i], defaults[i]);
@@ -94,6 +109,8 @@ json_object *settings_load(GError **error)
         json_object_object_add(settings, "Direction", json_object_new_int(0));
     if (!json_object_object_get_ex(settings, "IsPinned", NULL))
         json_object_object_add(settings, "IsPinned", json_object_new_boolean(FALSE));
+    if (!json_object_object_get_ex(settings, "MicrosoftGuideDismissed", NULL))
+        json_object_object_add(settings, "MicrosoftGuideDismissed", json_object_new_boolean(FALSE));
     if (!settings_validate(settings, error)) return NULL;
     return g_steal_pointer(&settings);
 }
@@ -185,6 +202,8 @@ gboolean autostart_set(gboolean enabled, GError **error)
     g_key_file_set_string(item, group, "Type", "Application");
     g_key_file_set_string(item, group, "Name", "拾译");
     g_key_file_set_boolean(item, group, "Terminal", FALSE);
+    /* 用户卸载软件后，桌面应跳过保留在个人目录的自启项。 */
+    g_key_file_set_string(item, group, "TryExec", path);
     g_key_file_set_string(item, group, "Exec", command->str);
     g_key_file_set_boolean(item, group, "X-GNOME-Autostart-enabled", enabled);
     return g_key_file_save_to_file(item, file, error);

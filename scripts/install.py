@@ -10,31 +10,35 @@ MARKER = '# Managed by Shiyi\n'
 
 
 def main():
+    """只安装到当前用户的应用目录，自启交给设置窗口管理。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply', action='store_true', help='执行已确认的安装；默认只预览路径')
     args = parser.parse_args()
     project = Path(__file__).resolve().parent.parent
     source = project / '.artifacts/linux-x64'
     data = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
-    config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
     target = data / 'shiyi'
     desktop = data / 'applications/shiyi.desktop'
-    autostart = config / 'autostart/shiyi.desktop'
-    validate(source, (target, desktop, autostart))
-    print(f'程序：{target}\n桌面入口：{desktop}\n默认启用的登录自启：{autostart}')
-    print('配置及现有应用不变；登录时仅后台启动，不发送翻译请求。')
+    validate(source, (target, desktop))
+    print(f'程序：{target}\n桌面入口：{desktop}')
+    print('保留已有配置和自启设置。首次安装默认不自启，可从托盘或设置开启。')
     if not args.apply:
         print('尚未安装。确认后添加 --apply 执行。')
         return
     shutil.copytree(source, target, symlinks=True)
-    executable = desktop_quote(str(target / 'shiyi'))
-    common = MARKER + '[Desktop Entry]\nType=Application\nName=拾译\nTerminal=false\n'
-    desktop.parent.mkdir(parents=True, exist_ok=True)
-    desktop.write_text(common + f'Exec={executable}\nIcon={target}/Assets/app.svg\nCategories=Utility;\nStartupWMClass=Shiyi\nKeywords=Shiyi;翻译;OCR;\n', encoding='utf-8')
-    autostart.parent.mkdir(parents=True, exist_ok=True)
-    autostart.write_text(common + f'Exec={executable} --background\nX-GNOME-Autostart-enabled=true\n', encoding='utf-8')
-    subprocess.run(['desktop-file-validate', str(desktop), str(autostart)], check=True)
+    write_desktop(desktop, target / 'shiyi', target / 'Assets/app.svg')
     print('安装完成。可从应用菜单打开拾译。')
+
+
+def write_desktop(desktop, executable, icon):
+    """用户安装和系统包共用菜单标识，系统包用图标主题名。"""
+    desktop.parent.mkdir(parents=True, exist_ok=True)
+    desktop.write_text(
+        MARKER + '[Desktop Entry]\nType=Application\nName=拾译\nTerminal=false\n'
+        f'Exec={desktop_quote(str(executable))}\nIcon={icon}\n'
+        'Categories=Utility;\nStartupWMClass=Shiyi\nKeywords=Shiyi;翻译;OCR;\n',
+        encoding='utf-8')
+    subprocess.run(['desktop-file-validate', str(desktop)], check=True)
 
 
 def validate(source, destinations):
@@ -56,7 +60,7 @@ def validate(source, destinations):
 
 
 def desktop_quote(path):
-    # Exec 先经过 desktop entry 字符串解码，再解析引号；% 是字段代码。
+    """Exec 先经过 desktop entry 字符串解码，再解析引号；% 是字段代码。"""
     escaped = ''.join('\\' + c if c in '\\"`$' else c for c in path)
     return '"' + escaped.replace('\\', '\\\\').replace('%', '%%') + '"'
 

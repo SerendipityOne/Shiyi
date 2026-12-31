@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static GtkWidget *window, *dialog;
+static GtkWidget *window, *dialog, *welcome, *welcome_hint, *dismiss;
 static GtkWidget *input, *output, *status, *submit, *pin, *direction;
 static json_object *settings;
 static guint idle_timer;
@@ -142,7 +142,7 @@ static void start_translation(void)
 {
     g_autofree char *original = buffer_text(input);
     replace_text(output, "");
-    show_status("正在翻译…");
+    show_status(uses_microsoft(settings) ? "正在使用微软翻译…" : "正在翻译…");
     gtk_button_set_label(GTK_BUTTON(submit), "停止");
     translate(settings, original, append_translation, translation_finished);
 }
@@ -183,14 +183,21 @@ static void captured(const char *text, const char *error)
     start_translation();
 }
 
-/* 由 xclip 持有 CLIPBOARD，界面空闲退出后仍能粘贴。成功时保留原来的翻译会话。 */
-static void copy_ocr_result(const char *text, const char *error)
+/* 试用只回填可编辑的原文。取消时回到原窗口，保留已有内容和剪贴板。 */
+static void preview_ocr_result(const char *text, const char *error)
 {
-    if (!text) {
-        if (error) captured(NULL, error);
+    if (error) {
+        captured(NULL, error);
         return;
     }
+    show_input();
+    if (text) replace_text(input, text);
+    show_status(text ? "识别完成，可编辑后复制原文。" : "已取消截图。");
+}
 
+/* 由 xclip 持有 CLIPBOARD，界面空闲退出后仍能粘贴。 */
+static gboolean copy_source_text(const char *text)
+{
     /* 后台通过标准输出的 EOF 判断界面退出，不能让 xclip 继承这条管道。 */
     GSubprocessFlags flags = G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_SILENCE |
                              G_SUBPROCESS_FLAGS_STDERR_SILENCE;
@@ -200,8 +207,25 @@ static void copy_ocr_result(const char *text, const char *error)
         !g_subprocess_get_successful(clipboard)) {
         log_event("clipboard.error", failure ? g_quark_to_string(failure->domain) : "xclip");
         show_input();
-        show_status("无法复制识别文字，请检查 xclip。");
+        show_status("无法复制原文，请检查 xclip。");
+        return FALSE;
     }
+    return TRUE;
+}
+
+/* 全局纯 OCR 快捷键仍静默复制，不打断当前会话。 */
+static void copy_ocr_result(const char *text, const char *error)
+{
+    if (error) captured(NULL, error);
+    else if (text) copy_source_text(text);
+}
+
+/* 复制编辑后的完整原文，不从上一次 OCR 结果读取。 */
+static void copy_source(void)
+{
+    g_autofree char *text = buffer_text(input);
+    if (!*text) show_status("没有可复制的原文。");
+    else if (copy_source_text(text)) show_status("原文已复制。");
 }
 
 /* 仅去除换行符，保留空格、译文和当前状态。 */
@@ -280,12 +304,31 @@ static void direction_changed(GtkMenuItem *item, gpointer data)
     save_preference("Direction", json_object_new_int(index));
 }
 
+/* 关闭微软提示不影响模型服务缺少密钥时的配置入口。 */
+static void update_welcome(void)
+{
+    gboolean is_microsoft = uses_microsoft(settings);
+    const char *key = json_text(settings, "ApiKey");
+    gboolean dismissed = json_object_get_boolean(json_object_object_get(settings, "MicrosoftGuideDismissed"));
+    gtk_label_set_text(GTK_LABEL(welcome_hint), is_microsoft ? "翻译会将文字发送给微软" : "本地识别无需密钥");
+    gtk_widget_set_visible(dismiss, is_microsoft);
+    gtk_widget_set_visible(welcome, is_microsoft ? !dismissed : key[strspn(key, " \t\r\n")] == '\0');
+}
+
+/* 只记录用户主动关闭的操作，试用 OCR 和正常翻译不会自动收起提示。 */
+static void dismiss_welcome(void)
+{
+    save_preference("MicrosoftGuideDismissed", json_object_new_boolean(TRUE));
+    update_welcome();
+}
+
 /* 单独保持设置对话框引用，避免重复弹窗和误判失焦。 */
 static void open_settings(void)
 {
     if (!dialog) {
         dialog = settings_dialog(GTK_WINDOW(window), &settings);
         g_signal_connect(dialog, "destroy", G_CALLBACK(gtk_widget_destroyed), &dialog);
+        g_signal_connect_swapped(dialog, "destroy", G_CALLBACK(update_welcome), NULL);
     }
     present(dialog);
 }
@@ -294,6 +337,14 @@ static void open_settings(void)
 static void take_screenshot(void)
 {
     dispatch("screenshot");
+}
+
+/* 试用与截图翻译共用框选和识别，完成后不调用翻译接口。 */
+static void try_ocr(void)
+{
+    if (capturing()) return;
+    hide_window();
+    capture_text(TRUE, preview_ocr_result);
 }
 
 /* 提示只覆盖空输入框，不参与选区、复制和翻译请求。 */
@@ -380,6 +431,28 @@ static void build_header(void)
     g_signal_connect(pin, "toggled", G_CALLBACK(pin_changed), NULL);
 }
 
+/* 唤起窗口时会调用 show_all，不能让它重新展开已收起的引导条。 */
+static void build_welcome(GtkWidget *box)
+{
+    welcome = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_name(welcome, "welcome");
+    gtk_box_pack_start(GTK_BOX(box), welcome, FALSE, FALSE, 0);
+    welcome_hint = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(welcome_hint), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(welcome_hint), TRUE);
+    gtk_box_pack_start(GTK_BOX(welcome), welcome_hint, TRUE, TRUE, 0);
+    GtkWidget *trial = action_button("试试截图识别", G_CALLBACK(try_ocr));
+    gtk_style_context_add_class(gtk_widget_get_style_context(trial), "primary");
+    gtk_box_pack_start(GTK_BOX(welcome), trial, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(welcome), action_button("配置翻译", G_CALLBACK(open_settings)), FALSE, FALSE, 0);
+    dismiss = action_button("×", G_CALLBACK(dismiss_welcome));
+    gtk_widget_set_tooltip_text(dismiss, "不再显示微软翻译提示");
+    gtk_box_pack_start(GTK_BOX(welcome), dismiss, FALSE, FALSE, 0);
+    gtk_widget_show_all(welcome);
+    gtk_widget_set_no_show_all(welcome, TRUE);
+    update_welcome();
+}
+
 /* 方向选择紧邻原文，截图和手动翻译使用相同的目标语言。 */
 static void build_source(GtkWidget *box)
 {
@@ -389,6 +462,7 @@ static void build_source(GtkWidget *box)
     gtk_widget_set_name(label, "section");
     gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
     gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), action_button("复制原文", G_CALLBACK(copy_source)), FALSE, FALSE, 0);
     direction = gtk_menu_button_new();
     gtk_widget_set_name(direction, "direction");
     gtk_widget_set_tooltip_text(direction, "翻译方向");
@@ -435,7 +509,7 @@ static void build_result(GtkWidget *box)
     gtk_widget_set_tooltip_text(copy, "复制译文");
     gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
     output = text_area(box, label, FALSE);
-    show_status(*json_text(settings, "ApiKey") ? "Ctrl+Enter 翻译 · Esc 收起" : "在设置中填写 API Key 即可翻译");
+    show_status("Ctrl+Enter 翻译 · Esc 收起");
 }
 
 /* 两个文本区共享一块可缩放的浮窗，样式和图标仅在界面进程加载。 */
@@ -457,6 +531,7 @@ static void build_window(void)
     build_header();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(window), box);
+    build_welcome(box);
     GtkWidget *source = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_name(source, "source");
     gtk_box_pack_start(GTK_BOX(box), source, TRUE, TRUE, 0);
@@ -544,6 +619,20 @@ static void initialize(const char *snapshot)
     log_event("application.start", "x11");
 }
 
+/* 此入口也会在 Wayland 下运行，不能初始化热键、截图或读取后台管道。 */
+static int show_session_help(void)
+{
+    GtkWidget *notice = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_CLOSE, "拾译需要 X11 桌面");
+    gtk_window_set_title(GTK_WINDOW(notice), "拾译 · 桌面兼容性");
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(notice),
+        "当前版本暂不支持 Wayland。请保存工作并注销，在登录界面选择用户，"
+        "点击齿轮并选择“Ubuntu on Xorg”，再登录并打开拾译。");
+    gtk_dialog_run(GTK_DIALOG(notice));
+    gtk_widget_destroy(notice);
+    return 1;
+}
+
 /* GTK 和网络运行库只加载到按需创建的界面进程。 */
 int main(int argc, char **argv)
 {
@@ -551,6 +640,7 @@ int main(int argc, char **argv)
     g_set_application_name("拾译");
     setvbuf(stdout, NULL, _IOLBF, 0);
     gtk_init(&argc, &argv);
+    if (g_strcmp0(argv[1], "--session-help") == 0) return show_session_help();
     g_autoptr(GInputStream) pipe = g_unix_input_stream_new(0, FALSE);
     g_autoptr(GDataInputStream) commands = g_data_input_stream_new(pipe);
     g_autofree char *snapshot = g_data_input_stream_read_line(commands, NULL, NULL, NULL);

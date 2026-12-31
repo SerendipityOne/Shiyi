@@ -1,9 +1,11 @@
 #include "hotkeys.h"
 #include "tray.h"
+#include <errno.h>
 #include <signal.h>
 #include <locale.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static GApplication *application;
 static gboolean background;
@@ -124,16 +126,25 @@ static void activate(GApplication *app, gpointer data)
     else dispatch("input");
 }
 
+/* 应用菜单看不到标准错误。手动打开时让界面进程解释限制，自启时避免弹窗。 */
+static int unsupported_session(void)
+{
+    g_printerr("拾译需要 X11 会话，请在登录时选择 Ubuntu on Xorg。\n");
+    if (!background) {
+        g_autofree char *path = program_path("shiyi-ui");
+        execl(path, path, "--session-help", (char *)NULL);
+        g_warning("无法显示会话提示：%s", g_strerror(errno));
+    }
+    return 1;
+}
+
 /* 沿用配置目录与 DISPLAY 派生的单实例名称，兼容已有桌面入口。 */
 int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
-    if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") != 0) {
-        g_printerr("拾译需要 X11 会话。\n");
-        return 1;
-    }
     umask(0077);
     background = g_strv_contains((const char *const *)argv, "--background");
+    if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") != 0) return unsupported_session();
     g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "shiyi", NULL);
     g_autofree char *identity = g_strconcat(dir, "|", g_getenv("DISPLAY"), NULL);
     g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);

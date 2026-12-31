@@ -29,6 +29,11 @@
 }
 #result #section { border-left-color: @accent; }
 #shiyi #close { font-size: 1.35em; }
+#welcome {
+    background: mix(@paper, @accent, 0.11);
+    border-bottom: 1px solid @line;
+    padding: 10px 18px;
+}
 #source, #result { padding: 12px 18px 16px; }
 #source { background: @paper; }
 #result { background: @sheet; border-top: 1px solid @line; }
@@ -61,7 +66,7 @@
 #shiyi #direction:hover, #preferences .dialog-action-area button:hover { background: @hover; }
 #shiyi button:active, #shiyi #actions button:active, #shiyi #result button:active { background: alpha(@ink, 0.15); }
 #shiyi button:checked, #shiyi #direction:checked { background: @ink; color: @paper; }
-#shiyi #actions button.primary, #preferences button.primary {
+#shiyi #actions button.primary, #shiyi #welcome button.primary, #preferences button.primary {
     background: @accent;
     color: @on_accent;
     font-size: 1.06em;
@@ -73,8 +78,10 @@
     box-shadow: none;
     border-radius: 8px;
 }
-#shiyi #actions button.primary:hover, #preferences button.primary:hover { background: #ffb781; }
-#shiyi #actions button.primary:active, #preferences button.primary:active { background: #f38b47; }
+#shiyi #actions button.primary:hover, #shiyi #welcome button.primary:hover, #preferences button.primary:hover { background: #ffb781; }
+#shiyi #actions button.primary:active, #shiyi #welcome button.primary:active, #preferences button.primary:active { background: #f38b47; }
 #preferences .heading { margin: 6px 0 2px; }
+/* 分段按钮只显示文字，避免主题为隐藏的单选标记加载 SVG。 */
+#preferences .linked radio { background-image: none; -gtk-icon-source: none; }
 #preferences .dim-label { opacity: 1; font-size: 0.92em; color: @muted; }
 #preferences entry { border-radius: 7px; min-height: 34px; }
