@@ -12,6 +12,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _releaseTimer = new() { Interval = TimeSpan.FromMinutes(5) };
     public event Action? SettingsRequested;
     public event Action? ScreenshotRequested;
+    public event Action? Idle;
     public bool IsExiting { get; set; }
     public bool IsDialogOpen { get; set; }
     public MainViewModel ViewModel => (MainViewModel)DataContext!;
@@ -22,8 +23,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         KeyDown += (_, e) => { if (e.Key == Key.Escape) { Hide(); e.Handled = true; } };
         Deactivated += (_, _) => { if (!IsDialogOpen && !ViewModel.IsPinned && !IsExiting) Hide(); };
-        Closing += (_, e) => { if (!IsExiting && IsVisible) { e.Cancel = true; Hide(); } };
-        _releaseTimer.Tick += (_, _) => Close();
+        Closing += (_, e) => { if (!IsExiting) { e.Cancel = true; Hide(); } };
+        _releaseTimer.Tick += (_, _) => Idle?.Invoke();
         Opened += (_, _) => _releaseTimer.Stop();
         Closed += (_, _) => _releaseTimer.Stop();
     }

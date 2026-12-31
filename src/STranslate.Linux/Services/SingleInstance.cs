@@ -1,68 +1,38 @@
-using System.IO.Pipes;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace STranslate.Linux.Services;
 
-public sealed class SingleInstance : IDisposable
+internal static class SingleInstance
 {
-    private readonly string _name;
-    private readonly FileStream _lock;
-    private readonly CancellationTokenSource _stop = new();
-    private Task? _listener;
-    private bool _ownsLock;
-
-    public SingleInstance(string configDirectory)
+    /// <summary>沿用配置目录和 DISPLAY 划分实例，由 GNOME 会话总线把重复启动转发给原后台。</summary>
+    internal static int Run(SettingsStore store, bool autostart, bool background)
     {
-        Directory.CreateDirectory(configDirectory);
-        File.SetUnixFileMode(configDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        // 不同 X11 会话与独立验收配置互不抢占；同一用户配置在同一桌面只有一个实例。
-        var identity = configDirectory + "|" + Environment.GetEnvironmentVariable("DISPLAY");
-        _name = "stranslate-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..20];
-        _lock = new FileStream(Path.Combine(configDirectory, _name + ".lock"), new FileStreamOptions
+        var identity = store.DirectoryPath + "|" + Environment.GetEnvironmentVariable("DISPLAY");
+        var name = "io.github.STranslate.i" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..20];
+        var host = Path.Combine(AppContext.BaseDirectory, "stranslate-host");
+        var executable = Environment.ProcessPath ?? throw new IOException("无法确定应用程序路径。");
+        string bindings;
+        try
         {
-            Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.ReadWrite,
-            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
-        });
-    }
-
-    public bool TryAcquire()
-    {
-        try { _lock.Lock(0, 1); _ownsLock = true; return true; }
-        catch (IOException) { return false; }
-    }
-
-    public async Task ActivateExistingAsync()
-    {
-        using var client = new NamedPipeClientStream(".", _name, PipeDirection.Out);
-        await client.ConnectAsync(5000);
-    }
-
-    public void Listen(Action activate, Action<Exception> reportError)
-    {
-        _listener = Task.Run(async () =>
+            bindings = X11Hotkeys.GetIdleBindings(store.Load());
+        }
+        catch (Exception exception)
         {
-            try
-            {
-                while (!_stop.IsCancellationRequested)
-                {
-                    using var pipe = new NamedPipeServerStream(_name, PipeDirection.In, 1,
-                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                    await pipe.WaitForConnectionAsync(_stop.Token);
-                    activate();
-                }
-            }
-            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
-            catch (Exception exception) { reportError(exception); }
-        });
+            // 让现有设置错误窗口或热键错误提示接管，避免后台静默失去入口。
+            store.Log("startup.error", exception.GetType().Name);
+            bindings = "";
+            background = false;
+        }
+
+        // execv 保留启动 PID 并释放启动器的整个 .NET 运行时。参数仅含启动信息和键码。
+        Exec(host, [host, executable, name, autostart ? "1" : "0", bindings, background ? "background" : "input", null]);
+        throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
-    public void Dispose()
-    {
-        _stop.Cancel();
-        _listener?.GetAwaiter().GetResult();
-        if (_ownsLock) _lock.Unlock(0, 1);
-        _lock.Dispose();
-        _stop.Dispose();
-    }
+    /// <summary>Linux execv 的参数向量必须以空指针结尾，成功后不返回。</summary>
+    [DllImport("libc", EntryPoint = "execv", SetLastError = true)]
+    private static extern int Exec(string path, [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPStr)] string?[] argv);
 }

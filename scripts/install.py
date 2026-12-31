@@ -38,7 +38,9 @@ def main():
 
 
 def validate(source, destinations):
-    if not (source / 'STranslate.Linux').is_file() or not (source / 'libhostfxr.so').is_file():
+    """确认运行包包含可执行的启动器和待机后台，再检查桌面依赖与安装目标。"""
+    programs = (source / 'STranslate.Linux', source / 'stranslate-host')
+    if not all(path.is_file() and os.access(path, os.X_OK) for path in programs) or not (source / 'libhostfxr.so').is_file():
         raise SystemExit('缺少自包含运行包，请先执行 bash scripts/build.sh。')
     for tool in ('xclip', 'import', 'convert', 'tesseract', 'desktop-file-validate'):
         if shutil.which(tool) is None:

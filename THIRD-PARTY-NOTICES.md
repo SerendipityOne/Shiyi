@@ -32,4 +32,4 @@
 
 上面路径以解压后的运行包目录为基准。源码仓库的 `licenses/` 保留 Avalonia、MicroCom 和 Tmds.DBus 许可，其余文本在构建时从锁定的依赖包取得。Tmds.DBus 文本对应提交 `8cb04f66c330b64244e996ff68f685f27f7381a0`。
 
-ImageMagick、Tesseract、xclip 和桌面图形库使用系统已安装副本，没有捆绑进运行包；它们继续适用各自的许可。
+原生后台动态链接系统的 Xlib 和 GLib/GIO。它们与 ImageMagick、Tesseract、xclip 和桌面图形库均使用系统已安装副本，适用各自的许可。

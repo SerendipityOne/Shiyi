@@ -1,10 +1,9 @@
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
-using Avalonia.Platform;
 using Avalonia.Threading;
-using CommunityToolkit.Mvvm.Input;
 using STranslate.Linux.Services;
 using STranslate.Linux.ViewModels;
 using STranslate.Linux.Views;
@@ -14,20 +13,19 @@ namespace STranslate.Linux;
 public partial class App : Application
 {
     private readonly SettingsStore _store = new();
-    private MainViewModel _viewModel = null!;
-    private MainWindow? _window;
-    private HttpClient? _http;
-    private X11Hotkeys? _hotkeys;
-    private TrayIcon? _tray;
     private readonly DesktopIntegration _integration = new();
     private readonly ScreenshotService _screenshots = new();
     private readonly CancellationTokenSource _exit = new();
-    private IClassicDesktopStyleApplicationLifetime? _desktop;
-    private NativeMenuItem? _autostartItem;
+    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private IClassicDesktopStyleApplicationLifetime _desktop = null!;
+    private MainViewModel _viewModel = null!;
+    private MainWindow _window = null!;
+    private X11Hotkeys? _hotkeys;
+    private sealed record Session(string Input, string Output, string Status);
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
-    /// <summary>托盘和翻译会话随应用常驻，后台启动时延迟创建窗口。</summary>
+    /// <summary>每个界面进程只创建一个主窗口，先恢复内存中的会话，再响应唤醒命令。</summary>
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -36,27 +34,35 @@ public partial class App : Application
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             try
             {
+                var session = Console.ReadLine();
                 var settings = _store.Load();
-                _http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
                 _viewModel = new MainViewModel(new TranslationClient(_http), _store, settings);
-                CreateTray();
+                if (!string.IsNullOrEmpty(session))
+                {
+                    var last = JsonSerializer.Deserialize<Session>(session)!;
+                    _viewModel.Input = last.Input;
+                    _viewModel.Output = last.Output;
+                    _viewModel.Status = last.Status;
+                }
+                _window = new MainWindow { DataContext = _viewModel };
+                _window.SettingsRequested += ShowSettings;
+                _window.ScreenshotRequested += () => HandleHotkey(HotkeyAction.Screenshot);
+                _window.Idle += ReleaseIfIdle;
+                desktop.Exit += (_, _) =>
+                {
+                    _exit.Cancel();
+                    _viewModel.Stop();
+                    _hotkeys?.Dispose();
+                    _http.Dispose();
+                    _store.Log("application.exit", "normal");
+                };
+
                 try
                 {
                     _hotkeys = new X11Hotkeys(action => Dispatcher.UIThread.Post(() => HandleHotkey(action)));
                     _hotkeys.SetBindings(settings);
                 }
                 catch (Exception exception) { _viewModel.ReportError(exception); }
-                Program.Instance?.Listen(() => Dispatcher.UIThread.Post(() => ShowInput()),
-                    exception => Dispatcher.UIThread.Post(() => _viewModel.ReportError(exception)));
-                if (desktop.Args?.Contains("--background") != true)
-                {
-                    Dispatcher.UIThread.Post(() => ShowInput());
-                }
-                desktop.Exit += (_, _) =>
-                {
-                    _exit.Cancel(); _viewModel.Stop(); _hotkeys?.Dispose(); _tray?.Dispose(); _http.Dispose();
-                    _store.Log("application.exit", "normal");
-                };
                 _store.Log("application.start", "x11");
             }
             catch (Exception exception)
@@ -69,26 +75,63 @@ public partial class App : Application
                 };
                 desktop.MainWindow.Closed += (_, _) => desktop.Shutdown(1);
             }
+            // 配置异常时，托盘仍需能够唤起或关闭错误窗口。
+            _ = Task.Run(ListenToHost);
         }
         base.OnFrameworkInitializationCompleted();
     }
 
-    /// <summary>已关闭的窗口无法再次显示，重建时复用原会话及其后台翻译结果。</summary>
-    private MainWindow GetOrCreateWindow()
+    /// <summary>标准输入是后台持有的私有管道；后台退出导致 EOF 时同步结束界面。</summary>
+    private void ListenToHost()
     {
-        if (_window is not null) return _window;
-
-        var window = new MainWindow { DataContext = _viewModel };
-        window.SettingsRequested += ShowSettings;
-        window.ScreenshotRequested += () => HandleHotkey(HotkeyAction.Screenshot);
-        window.Closed += (_, _) =>
+        while (Console.ReadLine() is { } command)
         {
-            window.DataContext = null;
-            _window = null;
-        };
-        _window = window;
-        return window;
+            if (command == "quit") break;
+            Dispatcher.UIThread.Post(() => HandleCommand(command));
+        }
+        Dispatcher.UIThread.Post(Shutdown);
     }
+
+    /// <summary>仅首次唤醒和托盘操作经过管道，界面存活期间的热键由 X11Hotkeys 直接处理。</summary>
+    private void HandleCommand(string command)
+    {
+        if (_desktop.MainWindow is { } failure)
+        {
+            failure.Activate();
+            return;
+        }
+        switch (command)
+        {
+            case "input": ShowInput(); break;
+            case "selection": HandleHotkey(HotkeyAction.Selection); break;
+            case "screenshot": HandleHotkey(HotkeyAction.Screenshot); break;
+            case "settings": ShowInput(false); ShowSettings(); break;
+            case "autostart":
+                try { _integration.SetEnabled(!_integration.IsEnabled); }
+                catch (Exception exception) { _viewModel.ReportError(exception); ShowInput(false); }
+                ReportAutostart();
+                break;
+        }
+    }
+
+    /// <summary>待机快照只包含当前显示内容，避免传递密钥或持久化翻译历史。</summary>
+    private void ReleaseIfIdle()
+    {
+        if (_screenshots.IsCapturing || _viewModel.IsBusy || _window.IsDialogOpen) return;
+        var session = new Session(_viewModel.Input, _viewModel.Output, _viewModel.Status);
+        Console.WriteLine("session " + JsonSerializer.Serialize(session));
+        Shutdown();
+    }
+
+    /// <summary>允许窗口真正关闭，将图形资源随界面进程一并交还给系统。</summary>
+    private void Shutdown()
+    {
+        if (_window is not null) _window.IsExiting = true;
+        _desktop.Shutdown();
+    }
+
+    /// <summary>托盘的勾选状态以实际启动项为准。</summary>
+    private void ReportAutostart() => Console.WriteLine(_integration.IsEnabled ? "autostart 1" : "autostart 0");
 
     /// <summary>设置对话框只能挂在当前可见的主窗口上。</summary>
     private async void ShowSettings()
@@ -105,8 +148,9 @@ public partial class App : Application
                 try { _store.Save(settings); }
                 catch { _hotkeys?.SetBindings(previous); throw; }
                 _viewModel.UpdateSettings(settings);
+                if (_hotkeys is not null) Console.WriteLine("keys " + _hotkeys.IdleBindings);
                 _integration.SetEnabled(autostart);
-                if (_autostartItem is not null) _autostartItem.IsChecked = _integration.IsEnabled;
+                ReportAutostart();
                 _viewModel.Status = "设置已保存。";
             });
             var closed = dialog.ShowDialog(owner);
@@ -117,43 +161,11 @@ public partial class App : Application
         finally { owner.IsDialogOpen = false; }
     }
 
-    /// <summary>无主窗口时也允许托盘切换自启和退出程序。</summary>
-    private void CreateTray()
-    {
-        var menu = new NativeMenu();
-        var show = new NativeMenuItem("打开翻译窗口") { Command = new RelayCommand(() => ShowInput()) };
-        var settings = new NativeMenuItem("设置") { Command = new RelayCommand(() => { ShowInput(false); ShowSettings(); }) };
-        _autostartItem = new NativeMenuItem("登录自动启动")
-        {
-            ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = _integration.IsEnabled
-        };
-        _autostartItem.Click += (_, _) =>
-        {
-            try { _integration.SetEnabled(!_integration.IsEnabled); }
-            catch (Exception exception) { _viewModel.ReportError(exception); ShowInput(false); }
-            _autostartItem.IsChecked = _integration.IsEnabled;
-        };
-        menu.Items.Add(show); menu.Items.Add(settings); menu.Items.Add(_autostartItem);
-        menu.Items.Add(new NativeMenuItemSeparator());
-        menu.Items.Add(new NativeMenuItem("退出程序") { Command = new RelayCommand(() =>
-        {
-            if (_window is not null) _window.IsExiting = true;
-            _desktop!.Shutdown();
-        }) });
-        _tray = new TrayIcon
-        {
-            Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://STranslate.Linux/Assets/app.ico"))),
-            ToolTipText = "STranslate Linux", Menu = menu, IsVisible = true,
-            Command = new RelayCommand(() => ShowInput())
-        };
-        TrayIcon.SetIcons(this, new TrayIcons { _tray });
-    }
-
     /// <summary>各唤醒入口共用鼠标附近的定位逻辑，截图期间保持浮窗隐藏。</summary>
     private void ShowInput(bool focus = true)
     {
         if (_screenshots.IsCapturing) return;
-        var window = GetOrCreateWindow();
+        var window = _window;
         var point = _hotkeys?.GetPointerPosition() ?? new PixelPoint(80, 80);
         var screen = window.Screens.ScreenFromPoint(point) ?? window.Screens.Primary;
         if (screen is not null)
@@ -172,6 +184,7 @@ public partial class App : Application
         if (focus) window.FocusInput();
     }
 
+    /// <summary>等窗口映射后再向 X11 窗口管理器请求焦点。</summary>
     private void ActivateWindow(Window window)
     {
         window.Activate();
@@ -182,10 +195,10 @@ public partial class App : Application
         }, DispatcherPriority.Background);
     }
 
-    /// <summary>取词可在无窗口时开始，截图需要窗口提供屏幕信息。</summary>
+    /// <summary>首次唤起和后续热键共用同一取词、截图和翻译路径。</summary>
     private async void HandleHotkey(HotkeyAction action)
     {
-        if (_window?.IsDialogOpen == true || _screenshots.IsCapturing) return;
+        if (_window.IsDialogOpen || _screenshots.IsCapturing) return;
         try
         {
             if (action == HotkeyAction.Input) { ShowInput(); return; }
@@ -199,7 +212,7 @@ public partial class App : Application
             }
             else
             {
-                text = await _screenshots.CaptureAsync(GetOrCreateWindow(), ActivateWindow, _exit.Token);
+                text = await _screenshots.CaptureAsync(_window, ActivateWindow, _exit.Token);
                 if (text is null) { _viewModel.Status = "已取消截图。"; return; }
             }
             _viewModel.Input = text;

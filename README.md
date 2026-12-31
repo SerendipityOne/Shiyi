@@ -37,7 +37,9 @@ STranslate                         [置顶] [设置]
 | 收起浮窗 / 取消截图 | Esc |
 | 退出应用 | 托盘 → 退出程序 |
 
-关闭按钮会隐藏浮窗，已发出的翻译可在后台完成，完成后不会自行弹窗。浮窗连续隐藏 5 分钟后释放，再次唤起时恢复原文、译文和翻译状态。置顶阻止失焦隐藏，Esc 仍可收起。热键可在设置中修改。
+关闭按钮会隐藏浮窗，已发出的翻译可在后台完成，完成后不会自行弹窗。置顶阻止失焦隐藏，Esc 仍可收起。热键可在设置中修改。
+
+浮窗连续隐藏 5 分钟且没有正在进行的操作时，界面进程退出。此时只有原生后台 `stranslate-host` 常驻，负责托盘、全局热键和单实例唤起。再次打开时会重新启动界面，恢复原文、译文和翻译状态。当前会话只在内存中保留，托盘退出后清除。
 
 ## 适用环境与依赖
 
@@ -49,7 +51,7 @@ STranslate                         [置顶] [设置]
 - `xclip`。
 - ImageMagick 的 `import` 和 `convert`。
 - Tesseract，以及 `eng`、`chi_sim`、`chi_tra` 语言数据。
-- GNOME 下正常工作的 AppIndicator 扩展，用于托盘。
+- GNOME 的 GLib/GIO、D-Bus 会话总线和 AppIndicator 扩展，用于单实例和托盘。
 
 源码安装脚本另需 Python 3 和 `desktop-file-validate`。程序不会自动安装系统软件。
 
@@ -80,6 +82,8 @@ tar -xzf STranslate-linux-x64.tar.gz
 ## 从源码构建
 
 准备 [Microsoft .NET SDK](https://dotnet.microsoft.com/download/dotnet/10.0) **10.0.403**，版本由 `global.json` 固定。当前依赖为 Avalonia 11.3.22、CommunityToolkit.Mvvm 8.4.2，NuGet 依赖使用锁文件。
+
+构建时会一并编译原生后台。Ubuntu 24.04 需要 `cc`、`pkg-config`、`libglib2.0-dev` 和 `libx11-dev`。
 
 ```bash
 git clone https://github.com/SerendipityOne/STranslate-Linux.git

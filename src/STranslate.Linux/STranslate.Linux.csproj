@@ -9,6 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NativeHost>$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)/native/stranslate-host</NativeHost>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
@@ -18,5 +19,14 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets/**" />
     <Content Include="Assets/app.svg" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(NativeHost)" Link="stranslate-host" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CompileNativeHost" BeforeTargets="PrepareForBuild"
+          Inputs="native/host.c;native/tray.c;native/tray.h;$(MSBuildProjectFullPath)" Outputs="$(NativeHost)">
+    <MakeDir Directories="$([System.IO.Path]::GetDirectoryName('$(NativeHost)'))" />
+    <Exec Command="pkg-config --cflags --libs gio-2.0 x11" ConsoleToMSBuild="true" StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="NativeFlags" />
+    </Exec>
+    <Exec Command="cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter native/host.c native/tray.c -o &quot;$(NativeHost)&quot; $(NativeFlags)" />
+  </Target>
 </Project>

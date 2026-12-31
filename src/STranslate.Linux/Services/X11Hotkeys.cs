@@ -23,15 +23,40 @@ public sealed class X11Hotkeys : IDisposable
     private int _registrationError;
     private sealed record Binding(HotkeyAction Action, int KeyCode, uint Modifiers, string Description);
 
-    public X11Hotkeys(Action<HotkeyAction> trigger)
+    internal string IdleBindings => FormatBindings(_numLock, _bindings);
+
+    /// <summary>启动器只解析用户配置，进入待机后由原生后台抢占对应键码。</summary>
+    internal static string GetIdleBindings(AppSettings settings)
+    {
+        var display = OpenDisplay();
+        try
+        {
+            return FormatBindings(FindNumLock(display), ParseBindings(display, settings));
+        }
+        finally { Native.XCloseDisplay(display); }
+    }
+
+    /// <summary>传给后台的键码来自启动配置或刚刚成功注册的绑定。</summary>
+    private static string FormatBindings(uint numLock, List<Binding> bindings) =>
+        $"{numLock} " + string.Join(' ', bindings.Select(key => $"{key.KeyCode} {key.Modifiers}"));
+
+    /// <summary>热键需要真实的 X11 键盘映射，启动器与界面使用相同的会话约束。</summary>
+    private static nint OpenDisplay()
     {
         if (Environment.GetEnvironmentVariable("XDG_SESSION_TYPE") != "x11")
             throw new NotSupportedException("全局快捷键和取词目前仅支持 X11 会话。");
+        var display = Native.XOpenDisplay(0);
+        if (display == 0) throw new IOException("无法连接 X11 桌面。");
+        return display;
+    }
+
+    /// <summary>界面运行期间由原有热键线程接管注册，支持设置页即时校验和回滚。</summary>
+    public X11Hotkeys(Action<HotkeyAction> trigger)
+    {
         _trigger = trigger;
-        _display = Native.XOpenDisplay(0);
-        if (_display == 0) throw new IOException("无法连接 X11 桌面。");
+        _display = OpenDisplay();
         _root = Native.XDefaultRootWindow(_display);
-        _numLock = FindNumLock();
+        _numLock = FindNumLock(_display);
         _handler = HandleXError;
         _previousHandler = Native.XSetErrorHandler(Marshal.GetFunctionPointerForDelegate(_handler));
         Native.XkbSetDetectableAutoRepeat(_display, 1, out _);
@@ -39,17 +64,26 @@ public sealed class X11Hotkeys : IDisposable
         _thread.Start();
     }
 
+    /// <summary>键码顺序与原生后台的输入、取词、截图三个动作一致。</summary>
+    private static List<Binding> ParseBindings(nint display, AppSettings settings)
+    {
+        var bindings = new List<Binding>
+        {
+            Parse(display, HotkeyAction.Input, settings.InputHotkey),
+            Parse(display, HotkeyAction.Selection, settings.SelectionHotkey),
+            Parse(display, HotkeyAction.Screenshot, settings.OcrHotkey)
+        };
+        if (bindings.Select(x => (x.KeyCode, x.Modifiers)).Distinct().Count() != bindings.Count)
+            throw new ArgumentException("三个全局快捷键不能相同。");
+        return bindings;
+    }
+
+    /// <summary>更换热键时保留上一组绑定，任一新组合被占用即整组回滚。</summary>
     public void SetBindings(AppSettings settings)
     {
         lock (_sync)
         {
-            var requested = new List<Binding>
-            {
-                Parse(HotkeyAction.Input, settings.InputHotkey), Parse(HotkeyAction.Selection, settings.SelectionHotkey),
-                Parse(HotkeyAction.Screenshot, settings.OcrHotkey)
-            };
-            if (requested.Select(x => (x.KeyCode, x.Modifiers)).Distinct().Count() != requested.Count)
-                throw new ArgumentException("三个全局快捷键不能相同。");
+            var requested = ParseBindings(_display, settings);
             var previous = _bindings;
             Ungrab();
             foreach (var binding in requested)
@@ -94,7 +128,8 @@ public sealed class X11Hotkeys : IDisposable
         }
     }
 
-    private Binding Parse(HotkeyAction action, string gesture)
+    /// <summary>用同一套别名和修饰键规则解析待机与前台快捷键。</summary>
+    private static Binding Parse(nint display, HotkeyAction action, string gesture)
     {
         var parts = gesture.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2) throw new ArgumentException($"快捷键 {gesture} 需要 Ctrl、Alt 或 Super 修饰键。");
@@ -113,7 +148,7 @@ public sealed class X11Hotkeys : IDisposable
             _ => key.Length == 1 ? key.ToLowerInvariant() : key
         };
         var symbol = Native.XStringToKeysym(name);
-        var code = Native.XKeysymToKeycode(_display, symbol);
+        var code = Native.XKeysymToKeycode(display, symbol);
         if (symbol == 0 || code == 0) throw new ArgumentException($"无法识别快捷键按键：{key}");
         return new Binding(action, code, modifiers, gesture);
     }
@@ -151,15 +186,16 @@ public sealed class X11Hotkeys : IDisposable
         }
     }
 
-    private uint FindNumLock()
+    /// <summary>Num Lock 的修饰位由当前 X11 键盘映射决定。</summary>
+    private static uint FindNumLock(nint display)
     {
-        var mapping = Native.XGetModifierMapping(_display);
+        var mapping = Native.XGetModifierMapping(display);
         try
         {
             var map = Marshal.PtrToStructure<ModifierMap>(mapping);
             var keys = new byte[8 * map.MaxKeys];
             Marshal.Copy(map.Keys, keys, 0, keys.Length);
-            var numLock = Native.XKeysymToKeycode(_display, Native.XStringToKeysym("Num_Lock"));
+            var numLock = Native.XKeysymToKeycode(display, Native.XStringToKeysym("Num_Lock"));
             var index = Array.IndexOf(keys, numLock);
             return index >= 0 ? 1u << (index / map.MaxKeys) : 0;
         }
