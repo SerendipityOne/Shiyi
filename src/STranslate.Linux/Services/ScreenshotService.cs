@@ -1,5 +1,7 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using STranslate.Linux.Views;
 
@@ -9,6 +11,8 @@ public sealed class ScreenshotService
 {
     private bool _isCapturing;
     public bool IsCapturing => _isCapturing;
+
+    /// <summary>框选、裁剪和识别共用本次截图文件，结束时清理临时目录。</summary>
     public async Task<string?> CaptureAsync(MainWindow owner, Action<Window> activate, CancellationToken cancellationToken)
     {
         if (_isCapturing) return null;
@@ -30,17 +34,7 @@ public sealed class ScreenshotService
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
             await ProcessRunner.RunAsync("import", ["-silent", "-window", "root", full], timeout.Token);
-            using var bitmap = new Bitmap(full);
-            var overlay = new ScreenshotWindow(bitmap)
-            {
-                Position = screen.Bounds.Position,
-                Width = screen.Bounds.Width / screen.Scaling, Height = screen.Bounds.Height / screen.Scaling
-            };
-            overlay.Show();
-            activate(overlay);
-            overlay.Focus();
-            using var closeOnCancel = cancellationToken.Register(() => Dispatcher.UIThread.Post(overlay.Close));
-            var selection = await overlay.Result;
+            var selection = await SelectRegionAsync(full, screen, activate, cancellationToken);
             if (selection is null) return null;
             var rect = selection.Value;
             var cropped = Path.Combine(directory, "selection.png");
@@ -55,5 +49,22 @@ public sealed class ScreenshotService
             // 目录为本次操作独占创建，只清理本次截图，不保留屏幕或识别文本历史。
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
+    }
+
+    /// <summary>裁剪只需要文件和像素坐标，框选结束即释放全屏位图，避免与 OCR 进程同时占用内存。</summary>
+    private static async Task<PixelRect?> SelectRegionAsync(string full, Screen screen, Action<Window> activate,
+        CancellationToken cancellationToken)
+    {
+        using var bitmap = new Bitmap(full);
+        var overlay = new ScreenshotWindow(bitmap)
+        {
+            Position = screen.Bounds.Position,
+            Width = screen.Bounds.Width / screen.Scaling, Height = screen.Bounds.Height / screen.Scaling
+        };
+        overlay.Show();
+        activate(overlay);
+        overlay.Focus();
+        using var closeOnCancel = cancellationToken.Register(() => Dispatcher.UIThread.Post(overlay.Close));
+        return await overlay.Result;
     }
 }

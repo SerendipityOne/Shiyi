@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using STranslate.Linux.Models;
@@ -33,6 +34,7 @@ public partial class MainViewModel : ObservableObject
         SubmitCommand = new RelayCommand(() => { if (IsBusy) Stop(); else _ = TranslateAsync(); });
     }
 
+    /// <summary>合并已缓冲的译文片段，等待网络数据前刷新，减少整段字符串分配和文本重排。</summary>
     public async Task TranslateAsync(string? capturedText = null)
     {
         if (capturedText is not null) Input = capturedText;
@@ -44,14 +46,20 @@ public partial class MainViewModel : ObservableObject
         Output = "";
         Status = "正在翻译…";
         var elapsed = Stopwatch.StartNew();
+        var output = new StringBuilder();
         _store.Log("translation.start", _settings.Direction.ToString());
         try
         {
-            await foreach (var chunk in _client.TranslateAsync(Input, _settings, request.Token))
+            await using var chunks = _client.TranslateAsync(Input, _settings, request.Token).GetAsyncEnumerator();
+            var hasNext = chunks.MoveNextAsync();
+            while (await hasNext)
             {
                 // 用户可能在流式返回时再次按热键；取消后的旧结果不得进入新会话。
                 if (!ReferenceEquals(_request, request)) return;
-                Output += chunk;
+                output.Append(chunks.Current);
+                // 同步读到的片段可继续合并，异步等待前先显示全部已收到的文字。
+                hasNext = chunks.MoveNextAsync();
+                if (!hasNext.IsCompleted && output.Length != Output.Length) Output = output.ToString();
             }
             if (ReferenceEquals(_request, request)) Status = $"翻译完成 · {elapsed.Elapsed.TotalSeconds:F1} 秒";
         }
@@ -67,7 +75,13 @@ public partial class MainViewModel : ObservableObject
         finally
         {
             _store.Log("translation.end", $"elapsed_ms={elapsed.ElapsedMilliseconds}");
-            if (ReferenceEquals(_request, request)) { _request = null; IsBusy = false; }
+            if (ReferenceEquals(_request, request))
+            {
+                // 正常结束、停止和断流都要保留最后一次刷新后收到的文字。
+                if (output.Length != Output.Length) Output = output.ToString();
+                _request = null;
+                IsBusy = false;
+            }
         }
     }
 
