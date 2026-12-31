@@ -12,6 +12,7 @@ static GtkWidget *input, *output, *status, *submit, *pin, *direction;
 static json_object *settings;
 static guint idle_timer;
 static GtkWidget *clipboard_window;
+static GdkMonitor *target_monitor;
 static guint focus_timer;
 static gint64 focus_deadline;
 static gboolean had_focus;
@@ -80,19 +81,41 @@ static void present(GtkWidget *widget)
     else gtk_window_present_with_time(GTK_WINDOW(widget), gdk_x11_get_server_time(gtk_widget_get_window(widget)));
 }
 
-/* GTK 窗口尺寸不含自绘标题栏。将它计入可见高度，排除四周的透明阴影。 */
-static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
+/* 无按键坐标的命令和目标屏断开后的结果都跟随当前指针。 */
+static GdkMonitor *pointer_monitor(void)
 {
-    GdkDisplay *display = gtk_widget_get_display(widget);
+    GdkDisplay *display = gtk_widget_get_display(window);
     GdkSeat *seat = gdk_display_get_default_seat(display);
     int x, y;
     gdk_device_get_position(gdk_seat_get_pointer(seat), NULL, &x, &y);
-    GdkMonitor *monitor = gdk_display_get_monitor_at_point(display, x, y);
-    GdkRectangle area;
+    return gdk_display_get_monitor_at_point(display, x, y);
+}
+
+/* 显示器由 GDK 持有。保留设备而非屏幕编号，切换主屏或重新排序时仍能回到原屏。 */
+static void monitor_removed(GdkDisplay *display, GdkMonitor *monitor, gpointer data)
+{
+    if (monitor == target_monitor) target_monitor = NULL;
+}
+
+/* GTK 窗口尺寸不含自绘标题栏。将它计入可见高度，排除四周的透明阴影。 */
+static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
+{
+    GdkMonitor *monitor = target_monitor ? target_monitor : pointer_monitor();
+    if (!monitor) return FALSE;
+    GdkRectangle area, workarea;
     int width, height;
     gdk_monitor_get_geometry(monitor, &area);
+    gdk_monitor_get_workarea(monitor, &workarea);
     gtk_window_get_size(GTK_WINDOW(widget), &width, &height);
-    height += gtk_widget_get_allocated_height(gtk_window_get_titlebar(GTK_WINDOW(widget)));
+    int title_height = gtk_widget_get_allocated_height(gtk_window_get_titlebar(GTK_WINDOW(widget)));
+    height += title_height;
+    /* 从大屏唤回小屏时，只在放不下时收缩浮窗，给桌面面板留出空间。 */
+    if (width > workarea.width || height > workarea.height) {
+        area = workarea;
+        width = MIN(width, area.width);
+        height = MIN(height, area.height);
+        gtk_window_resize(GTK_WINDOW(widget), width, height - title_height);
+    }
     gtk_window_move(GTK_WINDOW(widget), area.x + (area.width - width) / 2,
                     area.y + (area.height - height) / 2);
     return FALSE;
@@ -102,6 +125,8 @@ static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
 static void show_input(void)
 {
     g_clear_handle_id(&idle_timer, g_source_remove);
+    /* 置顶浮窗再次被快捷键唤起时不会重新触发 map。 */
+    if (!is_wayland_session() && gtk_widget_get_mapped(window)) center_on_map(window, NULL, NULL);
     present(window);
     gtk_widget_grab_focus(input);
 }
@@ -419,12 +444,6 @@ static void open_settings(void)
     present(dialog);
 }
 
-/* 热键、按钮和托盘都从同一处进入截图流程。 */
-static void take_screenshot(void)
-{
-    dispatch("screenshot");
-}
-
 /* 只有明确继续后才记住提示。首次从快捷键进入再取消时，也启动空闲回收。 */
 static void screenshot_notice_response(GtkDialog *notice, int response, gpointer data)
 {
@@ -436,7 +455,7 @@ static void screenshot_notice_response(GtkDialog *notice, int response, gpointer
     }
     save_preference("WaylandScreenshotNoticeSeen", json_object_new_boolean(TRUE));
     hide_window();
-    capture_text(CAPTURE_AFTER_HIDE, complete);
+    capture_text(CAPTURE_AFTER_HIDE, NULL, complete);
 }
 
 /* 三种入口共享首次提示，避免第一次截图后用户才发现系统留存了图片。 */
@@ -463,13 +482,28 @@ static void start_screenshot(CaptureResult complete)
     }
     gboolean was_visible = gtk_widget_get_visible(window);
     hide_window();
-    capture_text(was_visible ? CAPTURE_AFTER_HIDE : CAPTURE_SCREEN, complete);
+    capture_text(was_visible ? CAPTURE_AFTER_HIDE : CAPTURE_SCREEN, target_monitor, complete);
+}
+
+/* 两个窗口按钮都取浮窗占据面积最大的屏幕，隐藏动画期间不再跟随指针。 */
+static void screenshot_from_window(CaptureResult complete)
+{
+    if (capturing() || focus_timer) return;
+    if (!is_wayland_session())
+        target_monitor = gdk_display_get_monitor_at_window(gtk_widget_get_display(window), gtk_widget_get_window(window));
+    start_screenshot(complete);
+}
+
+/* 按钮从浮窗所在屏取图，与快捷键的指针选屏分开。 */
+static void take_screenshot(void)
+{
+    screenshot_from_window(captured);
 }
 
 /* 试用与截图翻译共用框选和识别，完成后不调用翻译接口。 */
 static void try_ocr(void)
 {
-    if (!capturing() && !focus_timer) start_screenshot(preview_ocr_result);
+    screenshot_from_window(preview_ocr_result);
 }
 
 /* 提示只覆盖空输入框，不参与选区、复制和翻译请求。 */
@@ -666,7 +700,10 @@ static void build_window(void)
     gtk_box_pack_start(GTK_BOX(box), result, TRUE, TRUE, 0);
     build_result(result);
     if (is_wayland_session()) g_signal_connect(window, "window-state-event", G_CALLBACK(window_state_changed), NULL);
-    else g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
+    else {
+        g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
+        g_signal_connect(gtk_widget_get_display(window), "monitor-removed", G_CALLBACK(monitor_removed), NULL);
+    }
     g_signal_connect(window, "key-press-event", G_CALLBACK(on_key), NULL);
     g_signal_connect(window, "notify::is-active", G_CALLBACK(active_changed), NULL);
     g_signal_connect_swapped(window, "delete-event", G_CALLBACK(hide_window), NULL);
@@ -693,6 +730,16 @@ static void dispatch(const char *command)
         present(dialog);
         return;
     }
+    /* X11 热键附带物理像素坐标，GDK 按逻辑坐标查找屏幕。普通命令不带坐标。 */
+    char action[16];
+    if (!is_wayland_session()) {
+        int x, y;
+        if (sscanf(command, "%15s %d %d", action, &x, &y) == 3) {
+            int scale = gdk_window_get_scale_factor(gdk_get_default_root_window());
+            target_monitor = gdk_display_get_monitor_at_point(gtk_widget_get_display(window), x / scale, y / scale);
+            command = action;
+        } else target_monitor = pointer_monitor();
+    }
     gboolean copy_only = g_str_equal(command, "ocr-copy");
     if (g_str_equal(command, "input")) show_input();
     else if (g_str_equal(command, "settings")) {
@@ -700,7 +747,7 @@ static void dispatch(const char *command)
         open_settings();
     } else if (g_str_equal(command, "selection")) {
         if (is_wayland_session()) wayland_clipboard(NULL);
-        else capture_text(CAPTURE_SELECTION, captured);
+        else capture_text(CAPTURE_SELECTION, NULL, captured);
     } else if (copy_only || g_str_equal(command, "screenshot"))
         start_screenshot(copy_only ? copy_ocr_result : captured);
 }

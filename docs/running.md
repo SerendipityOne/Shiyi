@@ -8,7 +8,11 @@
 ./shiyi
 ```
 
-目标为 Ubuntu 24.04 / GNOME 46 / x86_64 单显示器，支持 X11 和 Wayland。运行需要系统 GTK 3、GLib/GIO、glib-networking、libsoup 3、json-c、D-Bus 会话总线、AppIndicator 扩展和 Tesseract 的 eng/chi_sim/chi_tra 数据。X11 使用 xclip，Wayland 截图使用 GNOME 自带的 xdg-desktop-portal 与 xdg-desktop-portal-gnome。使用压缩包时请将 `shiyi`、`shiyi-host`、`shiyi-ui` 和 `Assets` 保留在同一目录。
+目标为 Ubuntu 24.04 / GNOME 46 / x86_64，支持 X11 和 Wayland。运行需要系统 GTK 3、GLib/GIO、glib-networking、libsoup 3、json-c、D-Bus 会话总线、AppIndicator 扩展和 Tesseract 的 eng/chi_sim/chi_tra 数据。X11 使用 xclip，Wayland 截图使用 GNOME 自带的 xdg-desktop-portal 与 xdg-desktop-portal-gnome。使用压缩包时请将 `shiyi`、`shiyi-host`、`shiyi-ui` 和 `Assets` 保留在同一目录。
+
+X11 下支持同缩放的多显示器扩展桌面，可混用不同分辨率，左右或上下排列。快捷键作用于按键时鼠标所在屏，窗口按钮截取浮窗所在屏。每次仅一屏变暗，框选不能跨屏。译文回到截图屏，纯 OCR 直接复制。框选时切换布局会取消截图，松手后识别继续，原屏断开时译文回到鼠标所在屏。
+
+Wayland 多屏的框选和浮窗定位由 GNOME 处理。混合缩放支持仍属实验性。
 
 Wayland 下在系统截图界面框选后按 Enter 确认，Esc 取消。GNOME 会保存截图并将图片写入剪贴板，拾译保留系统生成的文件。纯 OCR 会尝试直接复制文字，无法获取焦点时请在浮窗中点「复制原文」。浮窗位置和激活由桌面决定。「保持显示」仅关闭失焦隐藏。
 

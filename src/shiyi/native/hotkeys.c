@@ -131,7 +131,10 @@ static gboolean on_key(int fd, GIOCondition condition, gpointer data)
         unsigned int state = event.xkey.state & ~(LockMask | num_lock);
         for (size_t i = 0; i < G_N_ELEMENTS(hotkey_actions); i++) {
             if (bindings[i].code == event.xkey.keycode && bindings[i].modifiers == state) {
-                dispatch(hotkey_actions[i]);
+                /* 界面冷启动期间鼠标可能已移到另一屏，随命令传递按键时的根窗口坐标。 */
+                g_autofree char *command = g_strdup_printf("%s %d %d", hotkey_actions[i],
+                                                          event.xkey.x_root, event.xkey.y_root);
+                dispatch(command);
                 break;
             }
         }

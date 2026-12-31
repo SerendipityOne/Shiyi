@@ -10,6 +10,9 @@ static GSubprocess *tool;
 static guint timeout;
 static gboolean screenshot;
 static GtkWidget *overlay;
+static GdkRectangle monitor_area;
+static guint pending_overlay;
+static gulong layout_handler;
 static cairo_surface_t *snapshot, *backdrop;
 static Pixmap pixels, backdrop_pixels;
 static int scale;
@@ -254,9 +257,14 @@ static gboolean on_motion(GtkWidget *widget, GdkEventMotion *event, gpointer dat
     return TRUE;
 }
 
-/* 在启动 Tesseract 前就释放全屏图和选区窗口。 */
+/* 松手后识别只依赖裁剪好的像素，此时断开显示器也不应取消 OCR。 */
 static void close_overlay(void)
 {
+    g_clear_signal_handler(&layout_handler, gdk_screen_get_default());
+    if (pending_overlay) {
+        g_clear_handle_id(&pending_overlay, g_source_remove);
+        return;
+    }
     gtk_widget_destroy(overlay);
     overlay = NULL;
     Display *display = GDK_DISPLAY_XDISPLAY(gdk_display_get_default());
@@ -265,6 +273,14 @@ static void close_overlay(void)
     XFreePixmap(display, backdrop_pixels);
     XFreePixmap(display, pixels);
     dragging = FALSE;
+}
+
+/* 收起浮窗和拖动期间的坐标只适用于原布局，切屏后等待下一次主动截图。 */
+static void layout_changed(GdkScreen *screen, gpointer data)
+{
+    log_event("screenshot.cancel", "monitor layout changed");
+    close_overlay();
+    finish(NULL, NULL);
 }
 
 /* 按实际缩放比例读取选区，以 PNG 管道交给 OCR，避免落盘。 */
@@ -302,24 +318,22 @@ static gboolean on_cancel(GtkWidget *widget, GdkEvent *event, gpointer data)
     return TRUE;
 }
 
-/* 先在 X11 服务端冻结桌面，再显示遮罩。只有选中的区域需要回读到界面进程。 */
+/* 根窗口坐标仅用于取底图。遮罩和选区均以目标屏左上角为原点，避免重复叠加偏移。 */
 static gboolean show_overlay(gpointer data)
 {
+    pending_overlay = 0;
     GdkDisplay *gdk = gdk_display_get_default();
-    if (gdk_display_get_n_monitors(gdk) != 1) {
-        finish(NULL, "当前版本仅支持单显示器截图。");
-        return G_SOURCE_REMOVE;
-    }
     Display *display = GDK_DISPLAY_XDISPLAY(gdk);
     Screen *screen = DefaultScreenOfDisplay(display);
     Window root = RootWindowOfScreen(screen);
-    width = WidthOfScreen(screen);
-    height = HeightOfScreen(screen);
     scale = gdk_window_get_scale_factor(gdk_get_default_root_window());
+    width = monitor_area.width * scale;
+    height = monitor_area.height * scale;
     pixels = XCreatePixmap(display, root, width, height, DefaultDepthOfScreen(screen));
     XGCValues values = { .subwindow_mode = IncludeInferiors, .graphics_exposures = False };
     GC copy = XCreateGC(display, root, GCSubwindowMode | GCGraphicsExposures, &values);
-    XCopyArea(display, root, pixels, copy, 0, 0, width, height, 0, 0);
+    XCopyArea(display, root, pixels, copy, monitor_area.x * scale, monitor_area.y * scale,
+              width, height, 0, 0);
     XFreeGC(display, copy);
     snapshot = cairo_xlib_surface_create(display, pixels, DefaultVisualOfScreen(screen), width, height);
 
@@ -331,8 +345,8 @@ static gboolean show_overlay(gpointer data)
     gtk_window_set_decorated(GTK_WINDOW(overlay), FALSE);
     gtk_window_set_skip_taskbar_hint(GTK_WINDOW(overlay), TRUE);
     gtk_window_set_keep_above(GTK_WINDOW(overlay), TRUE);
-    gtk_window_move(GTK_WINDOW(overlay), 0, 0);
-    gtk_window_set_default_size(GTK_WINDOW(overlay), width / scale, height / scale);
+    gtk_window_move(GTK_WINDOW(overlay), monitor_area.x, monitor_area.y);
+    gtk_window_set_default_size(GTK_WINDOW(overlay), monitor_area.width, monitor_area.height);
     gtk_window_fullscreen(GTK_WINDOW(overlay));
     gtk_widget_add_events(overlay, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_BUTTON1_MOTION_MASK);
     g_signal_connect(overlay, "draw", G_CALLBACK(draw_selection), NULL);
@@ -347,17 +361,23 @@ static gboolean show_overlay(gpointer data)
     g_autoptr(GdkCursor) cursor = gdk_cursor_new_from_name(gdk, "crosshair");
     gdk_window_set_cursor(target, cursor);
     gtk_widget_show(overlay);
-    gtk_window_present(GTK_WINDOW(overlay));
+    /* 热键来自另一条 X11 连接，沿用旧事件时间会让 Esc 留在原窗口。 */
+    gtk_window_present_with_time(GTK_WINDOW(overlay), gdk_x11_get_server_time(target));
     return G_SOURCE_REMOVE;
 }
 
 /* X11 只在收起浮窗后等待隐藏动画，后台快捷键直接冻结桌面。Wayland 沿用系统截图流程。 */
-void capture_text(CaptureSource source, CaptureResult complete)
+void capture_text(CaptureSource source, GdkMonitor *monitor, CaptureResult complete)
 {
     completed = complete;
     screenshot = source != CAPTURE_SELECTION;
     if (!screenshot) run_tool(NULL);
     else if (is_wayland_session()) g_timeout_add(250, request_screenshot, NULL);
-    else if (source == CAPTURE_AFTER_HIDE) g_timeout_add(250, show_overlay, NULL);
-    else show_overlay(NULL);
+    else if (!monitor) finish(NULL, "未找到可用的显示器，请重新截图。");
+    else {
+        gdk_monitor_get_geometry(monitor, &monitor_area);
+        layout_handler = g_signal_connect(gdk_screen_get_default(), "monitors-changed", G_CALLBACK(layout_changed), NULL);
+        if (source == CAPTURE_AFTER_HIDE) pending_overlay = g_timeout_add(250, show_overlay, NULL);
+        else show_overlay(NULL);
+    }
 }
