@@ -1,0 +1,80 @@
+/* 以系统文本色和底色调出两种纸面，切换桌面主题时同步更新。 */
+@define-color paper mix(@theme_base_color, #ffddab, 0.04);
+@define-color sheet mix(@theme_base_color, #6684ac, 0.085);
+@define-color ink mix(@theme_text_color, #183b68, 0.13);
+@define-color muted mix(@ink, @paper, 0.25);
+@define-color line mix(@ink, @paper, 0.84);
+@define-color hover alpha(@ink, 0.085);
+@define-color accent #ffa365;
+@define-color on_accent #152942;
+@define-color focus mix(@ink, #4281db, 0.69);
+
+#shiyi, #preferences { background: @paper; color: @ink; }
+#shiyi headerbar {
+    background: @paper;
+    color: @muted;
+    box-shadow: none;
+    text-shadow: none;
+    padding: 6px 12px 6px 18px;
+    min-height: 40px;
+    border-bottom: 1px solid @line;
+}
+#brand { color: @ink; font-size: 1.32em; }
+#section, #preferences .heading {
+    color: @ink;
+    font-size: 1.15em;
+    font-weight: normal;
+    border-left: 3px solid @focus;
+    padding-left: 8px;
+}
+#result #section { border-left-color: @accent; }
+#shiyi #close { font-size: 1.35em; }
+#source, #result { padding: 12px 18px 16px; }
+#source { background: @paper; }
+#result { background: @sheet; border-top: 1px solid @line; }
+#status { font-size: 0.91em; color: @muted; }
+#shiyi textview, #shiyi textview text, #placeholder {
+    font-size: 16px;
+    background-color: transparent;
+    color: @ink;
+}
+#shiyi textview { border-left: 2px solid transparent; }
+#shiyi textview:focus { border-left-color: @focus; }
+#placeholder { color: @muted; margin: 5px 10px; }
+#shiyi button, #preferences .dialog-action-area button {
+    background: transparent;
+    color: @ink;
+    border: none;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    border-radius: 8px;
+    min-height: 34px;
+    min-width: 20px;
+    padding: 0 10px;
+    outline-color: @focus;
+    outline-offset: -2px;
+}
+#shiyi headerbar button { padding: 0 7px; }
+#shiyi #actions button, #shiyi #result button, #shiyi #direction { background: alpha(@ink, 0.055); }
+#shiyi button:hover, #shiyi #actions button:hover, #shiyi #result button:hover,
+#shiyi #direction:hover, #preferences .dialog-action-area button:hover { background: @hover; }
+#shiyi button:active, #shiyi #actions button:active, #shiyi #result button:active { background: alpha(@ink, 0.15); }
+#shiyi button:checked, #shiyi #direction:checked { background: @ink; color: @paper; }
+#shiyi #actions button.primary, #preferences button.primary {
+    background: @accent;
+    color: @on_accent;
+    font-size: 1.06em;
+    font-weight: normal;
+    min-width: 72px;
+    padding: 0 15px;
+    text-shadow: none;
+    border: none;
+    box-shadow: none;
+    border-radius: 8px;
+}
+#shiyi #actions button.primary:hover, #preferences button.primary:hover { background: #ffb781; }
+#shiyi #actions button.primary:active, #preferences button.primary:active { background: #f38b47; }
+#preferences .heading { margin: 6px 0 2px; }
+#preferences .dim-label { opacity: 1; font-size: 0.92em; color: @muted; }
+#preferences entry { border-radius: 7px; min-height: 34px; }

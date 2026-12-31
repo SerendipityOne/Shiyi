@@ -5,7 +5,7 @@
 #include <string.h>
 
 const char *const hotkey_names[] = { "InputHotkey", "SelectionHotkey", "OcrHotkey", "OcrCopyHotkey" };
-static const char marker[] = "# Managed by STranslate Linux";
+static const char marker[] = "# Managed by Shiyi";
 
 /* 从实际程序目录定位同一运行包，兼容应用菜单和任意工作目录。 */
 char *program_path(const char *name)
@@ -69,7 +69,7 @@ gboolean settings_validate(json_object *settings, GError **error)
 /* 只在字段缺失时填入默认值，损坏的文件不可被默认配置覆盖。 */
 json_object *settings_load(GError **error)
 {
-    g_autofree char *path = g_build_filename(g_get_user_config_dir(), "stranslate-linux", "settings.json", NULL);
+    g_autofree char *path = g_build_filename(g_get_user_config_dir(), "shiyi", "settings.json", NULL);
     g_autoptr(json_object) settings = NULL;
     if (g_file_test(path, G_FILE_TEST_EXISTS)) {
         g_autofree char *contents = NULL;
@@ -101,7 +101,7 @@ json_object *settings_load(GError **error)
 /* 旧配置可能来自手动迁移，写入密钥和日志之前收紧目录权限。 */
 static char *private_directory(GError **error)
 {
-    char *dir = g_build_filename(g_get_user_config_dir(), "stranslate-linux", NULL);
+    char *dir = g_build_filename(g_get_user_config_dir(), "shiyi", NULL);
     if (g_mkdir_with_parents(dir, 0700) == 0 && g_chmod(dir, 0700) == 0) return dir;
     g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno), "无法准备配置目录：%s", g_strerror(errno));
     g_free(dir);
@@ -147,7 +147,7 @@ void log_event(const char *operation, const char *detail)
 /* 托盘和设置窗口始终读取同一个登录启动项。 */
 gboolean autostart_enabled(void)
 {
-    g_autofree char *file = g_build_filename(g_get_user_config_dir(), "autostart", "stranslate-linux.desktop", NULL);
+    g_autofree char *file = g_build_filename(g_get_user_config_dir(), "autostart", "shiyi.desktop", NULL);
     g_autoptr(GKeyFile) item = g_key_file_new();
     return g_key_file_load_from_file(item, file, G_KEY_FILE_NONE, NULL) &&
            g_key_file_get_boolean(item, "Desktop Entry", "X-GNOME-Autostart-enabled", NULL);
@@ -158,7 +158,7 @@ gboolean autostart_set(gboolean enabled, GError **error)
 {
     if (enabled == autostart_enabled()) return TRUE;
     g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "autostart", NULL);
-    g_autofree char *file = g_build_filename(dir, "stranslate-linux.desktop", NULL);
+    g_autofree char *file = g_build_filename(dir, "shiyi.desktop", NULL);
     if (g_file_test(file, G_FILE_TEST_EXISTS)) {
         g_autofree char *original = NULL;
         if (!g_file_get_contents(file, &original, NULL, error)) return FALSE;
@@ -171,7 +171,7 @@ gboolean autostart_set(gboolean enabled, GError **error)
         g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(errno), "无法创建自启目录：%s", g_strerror(errno));
         return FALSE;
     }
-    g_autofree char *path = program_path("STranslate.Linux");
+    g_autofree char *path = program_path("shiyi");
     g_autoptr(GString) command = g_string_new("\"");
     for (const char *p = path; *p; p++) {
         if (strchr("\\\"$\x60", *p)) g_string_append_c(command, '\\');
@@ -183,7 +183,7 @@ gboolean autostart_set(gboolean enabled, GError **error)
     const char *group = "Desktop Entry";
     g_key_file_set_comment(item, NULL, NULL, marker + 1, NULL);
     g_key_file_set_string(item, group, "Type", "Application");
-    g_key_file_set_string(item, group, "Name", "STranslate Linux");
+    g_key_file_set_string(item, group, "Name", "拾译");
     g_key_file_set_boolean(item, group, "Terminal", FALSE);
     g_key_file_set_string(item, group, "Exec", command->str);
     g_key_file_set_boolean(item, group, "X-GNOME-Autostart-enabled", enabled);

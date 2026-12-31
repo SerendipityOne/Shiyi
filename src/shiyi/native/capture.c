@@ -222,7 +222,7 @@ static gboolean show_overlay(gpointer data)
     snapshot = cairo_xlib_surface_create(display, pixels, DefaultVisualOfScreen(screen), width, height);
 
     overlay = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(overlay), "STranslate 框选截图（Esc 取消）");
+    gtk_window_set_title(GTK_WINDOW(overlay), "拾译 框选截图（Esc 取消）");
     gtk_window_set_decorated(GTK_WINDOW(overlay), FALSE);
     gtk_window_set_skip_taskbar_hint(GTK_WINDOW(overlay), TRUE);
     gtk_window_set_keep_above(GTK_WINDOW(overlay), TRUE);

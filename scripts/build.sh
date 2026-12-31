@@ -2,12 +2,12 @@
 set -euo pipefail
 project_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$project_root"
-src=src/STranslate.Linux/native
+src=src/shiyi/native
 out=.artifacts/linux-x64
 flags=(-std=c11 -O2 -Wall -Wextra -Wno-unused-parameter)
 common=("$src/settings.c" "$src/hotkeys.c")
-# 旧自包含构建含整套 .NET 库，移到独立目录以免混入原生运行包。
-if [[ -f "$out/libhostfxr.so" ]]; then
+# 旧运行包使用其他程序名，构建时整体备份，防止混入旧入口。
+if [[ -d "$out" && ! -x "$out/shiyi" ]]; then
     previous=$(mktemp -d .artifacts/previous-build.XXXXXXXX)
     mv "$out" "$previous/linux-x64"
     printf '旧构建已移至 %s/linux-x64\n' "$previous"
@@ -16,11 +16,13 @@ mkdir -p "$out/Assets"
 # 后台只链接待机所需的库，GTK 和 HTTP 客户端由界面进程按需加载。
 host_flags=$(pkg-config --cflags --libs gio-2.0 x11 json-c)
 ui_flags=$(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 x11 libsoup-3.0 json-c)
-cc "${flags[@]}" "${common[@]}" "$src/host.c" "$src/tray.c" -o "$out/stranslate-host" $host_flags
+cc "${flags[@]}" "${common[@]}" "$src/host.c" "$src/tray.c" -o "$out/shiyi-host" $host_flags
 cc "${flags[@]}" "${common[@]}" "$src/ui.c" "$src/editor.c" "$src/capture.c" \
-    "$src/translation.c" -o "$out/stranslate-ui" $ui_flags
-ln -sfn stranslate-host "$out/STranslate.Linux"
-cp src/STranslate.Linux/Assets/app.svg "$out/Assets/"
+    "$src/translation.c" -o "$out/shiyi-ui" $ui_flags
+ln -sfn shiyi-host "$out/shiyi"
+cp src/shiyi/Assets/{app.svg,shiyi.css} "$out/Assets/"
+# 标题栏复用构建时生成的位图，避免界面常驻 SVG 渲染库。
+gdk-pixbuf-thumbnailer -s 128 "$out/Assets/app.svg" "$out/Assets/shiyi.png"
 cp LICENSE THIRD-PARTY-NOTICES.md "$out/"
 cp docs/running.md "$out/README.md"
-printf '运行包：%s/%s/STranslate.Linux\n' "$project_root" "$out"
+printf '运行包：%s/%s/shiyi\n' "$project_root" "$out"

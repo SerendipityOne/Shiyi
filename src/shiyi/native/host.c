@@ -67,7 +67,7 @@ static void on_ui_line(GObject *source, GAsyncResult *result, gpointer data)
 static gboolean start_ui(void)
 {
     hotkeys_release();
-    g_autofree char *executable = program_path("stranslate-ui");
+    g_autofree char *executable = program_path("shiyi-ui");
     g_autoptr(GError) error = NULL;
     ui = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
                           &error, executable, NULL);
@@ -112,7 +112,7 @@ static void startup(GApplication *app, gpointer data)
     g_autoptr(GError) error = NULL;
     if (!hotkeys_open(dispatch, &error)) g_error("%s", error->message);
     g_application_hold(app);
-    g_autofree char *executable = program_path("STranslate.Linux");
+    g_autofree char *executable = program_path("shiyi");
     tray_start(g_application_get_dbus_connection(app), executable, autostart_enabled(), dispatch);
     if (background) grab_keys();
 }
@@ -129,16 +129,16 @@ int main(int argc, char **argv)
 {
     setlocale(LC_ALL, "");
     if (g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "x11") != 0) {
-        g_printerr("STranslate 需要 X11 会话。\n");
+        g_printerr("拾译需要 X11 会话。\n");
         return 1;
     }
     umask(0077);
     background = g_strv_contains((const char *const *)argv, "--background");
-    g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "stranslate-linux", NULL);
+    g_autofree char *dir = g_build_filename(g_get_user_config_dir(), "shiyi", NULL);
     g_autofree char *identity = g_strconcat(dir, "|", g_getenv("DISPLAY"), NULL);
     g_autofree char *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, identity, -1);
     g_autofree char *suffix = g_ascii_strup(digest, 20);
-    g_autofree char *name = g_strconcat("io.github.STranslate.i", suffix, NULL);
+    g_autofree char *name = g_strconcat("io.github.SerendipityOne.Shiyi.i", suffix, NULL);
     signal(SIGPIPE, SIG_IGN);
     application = g_application_new(name, G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(application, "startup", G_CALLBACK(startup), NULL);

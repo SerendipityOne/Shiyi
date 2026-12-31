@@ -74,7 +74,7 @@ static void present(GtkWidget *widget)
     gtk_window_present_with_time(GTK_WINDOW(widget), time);
 }
 
-/* GNOME 映射窗口后才能取得系统标题栏的高度，按完整外框在鼠标所在屏幕居中。 */
+/* GTK 窗口尺寸不含自绘标题栏。将它计入可见高度，排除四周的透明阴影。 */
 static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
 {
     GdkDisplay *display = gtk_widget_get_display(widget);
@@ -82,11 +82,13 @@ static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
     int x, y;
     gdk_device_get_position(gdk_seat_get_pointer(seat), NULL, &x, &y);
     GdkMonitor *monitor = gdk_display_get_monitor_at_point(display, x, y);
-    GdkRectangle area, frame;
+    GdkRectangle area;
+    int width, height;
     gdk_monitor_get_geometry(monitor, &area);
-    gdk_window_get_frame_extents(gtk_widget_get_window(widget), &frame);
-    gtk_window_move(GTK_WINDOW(widget), area.x + (area.width - frame.width) / 2,
-                    area.y + (area.height - frame.height) / 2);
+    gtk_window_get_size(GTK_WINDOW(widget), &width, &height);
+    height += gtk_widget_get_allocated_height(gtk_window_get_titlebar(GTK_WINDOW(widget)));
+    gtk_window_move(GTK_WINDOW(widget), area.x + (area.width - width) / 2,
+                    area.y + (area.height - height) / 2);
     return FALSE;
 }
 
@@ -117,14 +119,6 @@ static gboolean hide_if_inactive(gpointer data)
 static void active_changed(GObject *widget, GParamSpec *spec, gpointer data)
 {
     if (!gtk_window_is_active(GTK_WINDOW(window))) g_idle_add(hide_if_inactive, NULL);
-}
-
-/* 标题文字和旁边的空白区域也能拖动，右侧按钮保留各自的点击行为。 */
-static gboolean drag_header(GtkWidget *widget, GdkEventButton *event, gpointer data)
-{
-    if (event->button != GDK_BUTTON_PRIMARY || event->type != GDK_BUTTON_PRESS) return FALSE;
-    gtk_window_begin_move_drag(GTK_WINDOW(window), event->button, event->x_root, event->y_root, event->time);
-    return TRUE;
 }
 
 /* 只追加本次收到的文本，不复制之前的整段译文，不移动用户选区。 */
@@ -302,92 +296,102 @@ static void take_screenshot(void)
     dispatch("screenshot");
 }
 
-/* 输入和译文使用独立的滚动区域，长文不撑大浮窗。 */
-static GtkWidget *text_area(GtkWidget *box, const char *title, gboolean editable)
+/* 提示只覆盖空输入框，不参与选区、复制和翻译请求。 */
+static void update_placeholder(GtkTextBuffer *buffer, gpointer data)
 {
-    GtkWidget *label = gtk_label_new(title);
-    gtk_widget_set_halign(label, GTK_ALIGN_START);
-    gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+    gtk_widget_set_visible(data, gtk_text_buffer_get_char_count(buffer) == 0);
+}
+
+/* 两区独立滚动，额外留给译文的高度不随输出长度变化。 */
+static GtkWidget *text_area(GtkWidget *box, GtkWidget *label, gboolean editable)
+{
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_box_pack_start(GTK_BOX(box), overlay, TRUE, TRUE, 0);
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scroll), GTK_SHADOW_IN);
-    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll), editable ? 76 : 124);
+    gtk_container_add(GTK_CONTAINER(overlay), scroll);
     GtkWidget *view = gtk_text_view_new();
     gtk_text_view_set_editable(GTK_TEXT_VIEW(view), editable);
     gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(view), GTK_WRAP_WORD_CHAR);
-    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 10);
-    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view), 10);
-    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 9);
-    gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(view), 9);
+    gtk_text_view_set_pixels_below_lines(GTK_TEXT_VIEW(view), 4);
+    gtk_text_view_set_pixels_inside_wrap(GTK_TEXT_VIEW(view), 4);
+    gtk_text_view_set_left_margin(GTK_TEXT_VIEW(view), 8);
+    gtk_text_view_set_right_margin(GTK_TEXT_VIEW(view), 8);
+    gtk_text_view_set_top_margin(GTK_TEXT_VIEW(view), 5);
     gtk_container_add(GTK_CONTAINER(scroll), view);
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), view);
+    if (editable) {
+        GtkWidget *hint = gtk_label_new("在此输入或粘贴文字…");
+        gtk_widget_set_name(hint, "placeholder");
+        gtk_widget_set_halign(hint, GTK_ALIGN_START);
+        gtk_widget_set_valign(hint, GTK_ALIGN_START);
+        gtk_widget_set_no_show_all(hint, TRUE);
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), hint);
+        gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(overlay), hint, TRUE);
+        GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view));
+        g_signal_connect(buffer, "changed", G_CALLBACK(update_placeholder), hint);
+        update_placeholder(buffer, hint);
+    }
     return view;
 }
 
-/* 每个操作行的主操作靠右，次要操作从左向右排列。 */
-static GtkWidget *action_row(GtkWidget *box)
-{
-    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
-    return row;
-}
-
-/* 按钮和快捷键复用相同的无参操作。 */
-static GtkWidget *action_button(GtkWidget *row, const char *label, GCallback action, gboolean end)
+/* 保持工具栏操作为原生按钮，复用热键对应的处理函数。 */
+static GtkWidget *action_button(const char *label, GCallback action)
 {
     GtkWidget *button = gtk_button_new_with_label(label);
-    if (end) gtk_box_pack_end(GTK_BOX(row), button, FALSE, FALSE, 0);
-    else gtk_box_pack_start(GTK_BOX(row), button, FALSE, FALSE, 0);
     g_signal_connect_swapped(button, "clicked", action, NULL);
     return button;
 }
 
-/* 主窗口保留原来从上到下的翻译流程，控件配色跟随桌面主题。 */
-static void build_window(void)
+/* 由 GTK 标题栏接管拖动，避免系统标题与应用名占用两行。 */
+static void build_header(void)
 {
-    g_autoptr(GtkCssProvider) style = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(style,
-        ".heading { font-size: 1.25em; font-weight: normal; }"
-        "button.primary { background: #0f766e; color: white; border-color: #0f766e; text-shadow: none; }"
-        "button.primary:hover { background: #115e59; }", -1, NULL);
-    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(style),
-                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_title(GTK_WINDOW(window), "STranslate Linux");
-    gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
-    gtk_window_set_default_size(GTK_WINDOW(window), 640, 720);
-    gtk_widget_set_size_request(window, 470, 500);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_container_set_border_width(GTK_CONTAINER(box), 18);
-    gtk_container_add(GTK_CONTAINER(window), box);
+    GtkWidget *bar = gtk_header_bar_new();
+    gtk_header_bar_set_has_subtitle(GTK_HEADER_BAR(bar), FALSE);
+    gtk_header_bar_set_custom_title(GTK_HEADER_BAR(bar), gtk_label_new(NULL));
+    gtk_window_set_titlebar(GTK_WINDOW(window), bar);
 
-    GtkWidget *header = action_row(box);
-    GtkWidget *brand = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    GtkWidget *drag_area = gtk_event_box_new();
-    gtk_container_add(GTK_CONTAINER(drag_area), brand);
-    gtk_box_pack_start(GTK_BOX(header), drag_area, TRUE, TRUE, 0);
-    g_signal_connect(drag_area, "button-press-event", G_CALLBACK(drag_header), NULL);
-    GtkWidget *title = gtk_label_new("STranslate");
-    gtk_widget_set_halign(title, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(title), "heading");
-    gtk_box_pack_start(GTK_BOX(brand), title, FALSE, FALSE, 0);
-    GtkWidget *subtitle = gtk_label_new("Ctrl+Enter 翻译或停止 · Esc 收起");
-    gtk_widget_set_halign(subtitle, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(subtitle), "dim-label");
-    gtk_box_pack_start(GTK_BOX(brand), subtitle, FALSE, FALSE, 0);
+    g_autofree char *path = program_path("Assets/shiyi.png");
+    g_autoptr(GError) error = NULL;
+    if (!gtk_window_set_icon_from_file(GTK_WINDOW(window), path, &error))
+        g_warning("加载拾译图标失败：%s", error->message);
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    g_autoptr(GIcon) icon = g_file_icon_new(file);
+    GtkWidget *logo = gtk_image_new_from_gicon(icon, GTK_ICON_SIZE_LARGE_TOOLBAR);
+    gtk_image_set_pixel_size(GTK_IMAGE(logo), 32);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), logo);
+    GtkWidget *title = gtk_label_new("拾译");
+    gtk_widget_set_name(title, "brand");
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), title);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), gtk_label_new("Shiyi"));
+
+    GtkWidget *close = action_button("×", G_CALLBACK(hide_window));
+    gtk_widget_set_name(close, "close");
+    gtk_widget_set_tooltip_text(close, "收起窗口 (Esc)");
+    atk_object_set_name(gtk_widget_get_accessible(close), "收起窗口");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), close);
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), action_button("设置", G_CALLBACK(open_settings)));
     pin = gtk_toggle_button_new_with_label("置顶");
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(bar), pin);
     gboolean pinned = json_object_get_boolean(json_object_object_get(settings, "IsPinned"));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pin), pinned);
     gtk_window_set_keep_above(GTK_WINDOW(window), pinned);
     g_signal_connect(pin, "toggled", G_CALLBACK(pin_changed), NULL);
-    gtk_box_pack_start(GTK_BOX(header), pin, FALSE, FALSE, 0);
-    gtk_widget_set_valign(pin, GTK_ALIGN_CENTER);
-    GtkWidget *edit = action_button(header, "设置", G_CALLBACK(open_settings), TRUE);
-    gtk_widget_set_valign(edit, GTK_ALIGN_CENTER);
+}
 
-    GtkWidget *row = action_row(box);
-    gtk_box_pack_start(GTK_BOX(row), gtk_label_new("翻译方向"), FALSE, FALSE, 0);
+/* 方向选择紧邻原文，截图和手动翻译使用相同的目标语言。 */
+static void build_source(GtkWidget *box)
+{
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    GtkWidget *label = gtk_label_new("原文");
+    gtk_widget_set_name(label, "section");
+    gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
     direction = gtk_menu_button_new();
+    gtk_widget_set_name(direction, "direction");
+    gtk_widget_set_tooltip_text(direction, "翻译方向");
     GtkWidget *menu = gtk_menu_new();
     for (size_t i = 0; i < G_N_ELEMENTS(directions); i++) {
         GtkWidget *item = gtk_menu_item_new_with_label(directions[i]);
@@ -397,25 +401,70 @@ static void build_window(void)
     gtk_widget_show_all(menu);
     gtk_menu_button_set_popup(GTK_MENU_BUTTON(direction), menu);
     direction_label(json_object_get_int(json_object_object_get(settings, "Direction")));
-    gtk_box_pack_start(GTK_BOX(row), direction, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(row), direction, FALSE, FALSE, 0);
+    input = text_area(box, label, TRUE);
 
-    input = text_area(box, "原文", TRUE);
-    row = action_row(box);
-    action_button(row, "粘贴", G_CALLBACK(paste), FALSE);
-    action_button(row, "去换行", G_CALLBACK(remove_line_breaks), FALSE);
-    action_button(row, "截图 OCR", G_CALLBACK(take_screenshot), FALSE);
-    submit = action_button(row, "翻译", G_CALLBACK(submit_clicked), TRUE);
-    gtk_widget_set_size_request(submit, 90, -1);
+    row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_name(row, "actions");
+    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), action_button("截图翻译", G_CALLBACK(take_screenshot)), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), action_button("粘贴", G_CALLBACK(paste)), FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(row), action_button("去换行", G_CALLBACK(remove_line_breaks)), FALSE, FALSE, 0);
+    submit = action_button("翻译", G_CALLBACK(submit_clicked));
+    gtk_widget_set_tooltip_text(submit, "Ctrl+Enter 翻译或停止");
     gtk_style_context_add_class(gtk_widget_get_style_context(submit), "primary");
-    output = text_area(box, "译文", FALSE);
-    row = action_row(box);
+    gtk_box_pack_end(GTK_BOX(row), submit, FALSE, FALSE, 0);
+}
+
+/* 状态和复制操作都留在译文上方，长文滚动时仍可操作。 */
+static void build_result(GtkWidget *box)
+{
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+    gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
+    GtkWidget *label = gtk_label_new("译文");
+    gtk_widget_set_name(label, "section");
+    gtk_widget_set_valign(label, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(row), label, FALSE, FALSE, 0);
     status = gtk_label_new(NULL);
+    gtk_widget_set_name(status, "status");
     gtk_label_set_xalign(GTK_LABEL(status), 0);
     gtk_label_set_line_wrap(GTK_LABEL(status), TRUE);
     gtk_label_set_line_wrap_mode(GTK_LABEL(status), PANGO_WRAP_WORD_CHAR);
     gtk_box_pack_start(GTK_BOX(row), status, TRUE, TRUE, 0);
-    action_button(row, "复制译文", G_CALLBACK(copy_translation), TRUE);
-    show_status(*json_text(settings, "ApiKey") ? "输入文字，或使用快捷键取词和截图。" : "请先打开设置，填写 API Key。");
+    GtkWidget *copy = action_button("复制", G_CALLBACK(copy_translation));
+    gtk_widget_set_tooltip_text(copy, "复制译文");
+    gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
+    output = text_area(box, label, FALSE);
+    show_status(*json_text(settings, "ApiKey") ? "Ctrl+Enter 翻译 · Esc 收起" : "在设置中填写 API Key 即可翻译");
+}
+
+/* 两个文本区共享一块可缩放的浮窗，样式和图标仅在界面进程加载。 */
+static void build_window(void)
+{
+    g_autoptr(GtkCssProvider) style = gtk_css_provider_new();
+    g_autofree char *path = program_path("Assets/shiyi.css");
+    g_autoptr(GError) error = NULL;
+    if (!gtk_css_provider_load_from_path(style, path, &error))
+        g_warning("加载拾译样式失败：%s", error->message);
+    gtk_style_context_add_provider_for_screen(gdk_screen_get_default(), GTK_STYLE_PROVIDER(style),
+                                              GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_widget_set_name(window, "shiyi");
+    gtk_window_set_title(GTK_WINDOW(window), "拾译");
+    gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER);
+    gtk_window_set_default_size(GTK_WINDOW(window), 560, 520);
+    gtk_widget_set_size_request(window, 440, 400);
+    build_header();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_container_add(GTK_CONTAINER(window), box);
+    GtkWidget *source = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_name(source, "source");
+    gtk_box_pack_start(GTK_BOX(box), source, TRUE, TRUE, 0);
+    build_source(source);
+    GtkWidget *result = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_name(result, "result");
+    gtk_box_pack_start(GTK_BOX(box), result, TRUE, TRUE, 0);
+    build_result(result);
     g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
     g_signal_connect(window, "key-press-event", G_CALLBACK(on_key), NULL);
     g_signal_connect(window, "notify::is-active", G_CALLBACK(active_changed), NULL);
@@ -479,7 +528,7 @@ static void initialize(const char *snapshot)
         log_event("startup.error", "settings");
         window = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_ERROR, GTK_BUTTONS_CLOSE,
                                         "无法读取配置，原文件已保留。\n%s", error->message);
-        gtk_window_set_title(GTK_WINDOW(window), "STranslate 启动失败");
+        gtk_window_set_title(GTK_WINDOW(window), "拾译 启动失败");
         g_signal_connect(window, "response", G_CALLBACK(gtk_main_quit), NULL);
         return;
     }
@@ -498,8 +547,8 @@ static void initialize(const char *snapshot)
 /* GTK 和网络运行库只加载到按需创建的界面进程。 */
 int main(int argc, char **argv)
 {
-    g_set_prgname("STranslate.Linux");
-    g_set_application_name("STranslate Linux");
+    g_set_prgname("shiyi");
+    g_set_application_name("拾译");
     setvbuf(stdout, NULL, _IOLBF, 0);
     gtk_init(&argc, &argv);
     g_autoptr(GInputStream) pipe = g_unix_input_stream_new(0, FALSE);

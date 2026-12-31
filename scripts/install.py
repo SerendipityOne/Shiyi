@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-MARKER = '# Managed by STranslate Linux\n'
+MARKER = '# Managed by Shiyi\n'
 
 
 def main():
@@ -17,9 +17,9 @@ def main():
     source = project / '.artifacts/linux-x64'
     data = Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
     config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
-    target = data / 'stranslate-linux'
-    desktop = data / 'applications/stranslate-linux.desktop'
-    autostart = config / 'autostart/stranslate-linux.desktop'
+    target = data / 'shiyi'
+    desktop = data / 'applications/shiyi.desktop'
+    autostart = config / 'autostart/shiyi.desktop'
     validate(source, (target, desktop, autostart))
     print(f'程序：{target}\n桌面入口：{desktop}\n默认启用的登录自启：{autostart}')
     print('配置及现有应用不变；登录时仅后台启动，不发送翻译请求。')
@@ -27,19 +27,19 @@ def main():
         print('尚未安装。确认后添加 --apply 执行。')
         return
     shutil.copytree(source, target, symlinks=True)
-    executable = desktop_quote(str(target / 'STranslate.Linux'))
-    common = MARKER + '[Desktop Entry]\nType=Application\nName=STranslate Linux\nTerminal=false\n'
+    executable = desktop_quote(str(target / 'shiyi'))
+    common = MARKER + '[Desktop Entry]\nType=Application\nName=拾译\nTerminal=false\n'
     desktop.parent.mkdir(parents=True, exist_ok=True)
-    desktop.write_text(common + f'Exec={executable}\nIcon={target}/Assets/app.svg\nCategories=Utility;\nStartupWMClass=STranslate.Linux\n', encoding='utf-8')
+    desktop.write_text(common + f'Exec={executable}\nIcon={target}/Assets/app.svg\nCategories=Utility;\nStartupWMClass=Shiyi\nKeywords=Shiyi;翻译;OCR;\n', encoding='utf-8')
     autostart.parent.mkdir(parents=True, exist_ok=True)
     autostart.write_text(common + f'Exec={executable} --background\nX-GNOME-Autostart-enabled=true\n', encoding='utf-8')
     subprocess.run(['desktop-file-validate', str(desktop), str(autostart)], check=True)
-    print('安装完成。可从应用菜单打开 STranslate Linux。')
+    print('安装完成。可从应用菜单打开拾译。')
 
 
 def validate(source, destinations):
     """确认运行包包含可执行的启动器和待机后台，再检查桌面依赖与安装目标。"""
-    programs = (source / 'STranslate.Linux', source / 'stranslate-host', source / 'stranslate-ui')
+    programs = (source / 'shiyi', source / 'shiyi-host', source / 'shiyi-ui')
     if not all(path.is_file() and os.access(path, os.X_OK) for path in programs):
         raise SystemExit('原生运行包不完整，请先执行 bash scripts/build.sh。')
     for tool in ('xclip', 'tesseract', 'desktop-file-validate'):

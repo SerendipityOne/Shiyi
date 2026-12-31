@@ -47,45 +47,53 @@ static void on_response(GtkDialog *dialog, int response, gpointer data)
 /* 密钥只在密码输入框编辑。小屏幕通过滚动区域保留全部设置入口。 */
 GtkWidget *settings_dialog(GtkWindow *owner, json_object **settings)
 {
-    GtkWidget *dialog = gtk_dialog_new_with_buttons("STranslate 设置", owner,
+    GtkWidget *dialog = gtk_dialog_new_with_buttons("拾译设置", owner,
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "取消", GTK_RESPONSE_CANCEL, "保存", GTK_RESPONSE_ACCEPT, NULL);
-    gtk_window_set_default_size(GTK_WINDOW(dialog), 560, 710);
+    gtk_widget_set_name(dialog, "preferences");
+    gtk_window_set_default_size(GTK_WINDOW(dialog), 520, 612);
     gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
     GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
     gtk_container_set_border_width(GTK_CONTAINER(content), 14);
     GtkWidget *scroller = gtk_scrolled_window_new(NULL, NULL);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_box_pack_start(GTK_BOX(content), scroller, TRUE, TRUE, 0);
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_container_set_border_width(GTK_CONTAINER(box), 6);
     gtk_container_add(GTK_CONTAINER(scroller), box);
     const char *labels[] = { "完整接口地址", "模型", "API Key",
                              "打开输入窗口", "翻译选中文字", "截图 OCR 并翻译", "截图 OCR 并复制" };
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 18);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 9);
+    gtk_box_pack_start(GTK_BOX(box), grid, FALSE, FALSE, 0);
+    int line = 0;
     for (size_t i = 0; i < G_N_ELEMENTS(fields); i++) {
         if (i == 0 || i == 3) {
             GtkWidget *heading = gtk_label_new(i == 0 ? "翻译服务" : "全局快捷键");
             gtk_widget_set_halign(heading, GTK_ALIGN_START);
             gtk_style_context_add_class(gtk_widget_get_style_context(heading), "heading");
-            gtk_box_pack_start(GTK_BOX(box), heading, FALSE, FALSE, 3);
+            gtk_grid_attach(GTK_GRID(grid), heading, 0, line++, 2, 1);
         }
         GtkWidget *label = gtk_label_new(labels[i]);
         gtk_widget_set_halign(label, GTK_ALIGN_START);
-        gtk_box_pack_start(GTK_BOX(box), label, FALSE, FALSE, 0);
+        gtk_grid_attach(GTK_GRID(grid), label, 0, line, 1, 1);
         entries[i] = gtk_entry_new();
+        gtk_widget_set_hexpand(entries[i], TRUE);
         gtk_label_set_mnemonic_widget(GTK_LABEL(label), entries[i]);
         if (i == 2) {
             gtk_entry_set_visibility(GTK_ENTRY(entries[i]), FALSE);
             gtk_entry_set_input_purpose(GTK_ENTRY(entries[i]), GTK_INPUT_PURPOSE_PASSWORD);
         }
         gtk_entry_set_text(GTK_ENTRY(entries[i]), json_text(*settings, fields[i]));
-        gtk_box_pack_start(GTK_BOX(box), entries[i], FALSE, FALSE, 0);
+        gtk_grid_attach(GTK_GRID(grid), entries[i], 1, line++, 1, 1);
         if (i == 2 || i + 1 == G_N_ELEMENTS(fields)) {
-            GtkWidget *note = gtk_label_new(i == 2 ? "密钥仅保存在当前用户可读的本机配置中，不写入日志。"
-                                                   : "格式如 Ctrl+Alt+G，仅支持 X11 桌面。");
+            GtkWidget *note = gtk_label_new(i == 2 ? "密钥以明文保存在本机个人配置中，不写入日志。"
+                                                   : "使用 Ctrl、Alt 或 Super 组合键，例如 Ctrl+Alt+E。");
             gtk_style_context_add_class(gtk_widget_get_style_context(note), "dim-label");
+            gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
             gtk_widget_set_halign(note, GTK_ALIGN_START);
-            gtk_box_pack_start(GTK_BOX(box), note, FALSE, FALSE, 1);
+            gtk_grid_attach(GTK_GRID(grid), note, 0, line++, 2, 1);
         }
     }
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
@@ -95,7 +103,7 @@ GtkWidget *settings_dialog(GtkWindow *owner, json_object **settings)
     autostart = gtk_switch_new();
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), autostart);
     gtk_switch_set_active(GTK_SWITCH(autostart), autostart_enabled());
-    gtk_box_pack_start(GTK_BOX(row), autostart, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(row), autostart, FALSE, FALSE, 0);
     warning = gtk_label_new(NULL);
     gtk_label_set_line_wrap(GTK_LABEL(warning), TRUE);
     gtk_style_context_add_class(gtk_widget_get_style_context(warning), "error");

@@ -48,8 +48,8 @@ static GVariant *property(GDBusConnection *bus, const char *sender, const char *
                           const char *interface, const char *name, GError **error, gpointer data)
 {
     if (g_str_equal(name, "Category")) return g_variant_new_string("ApplicationStatus");
-    if (g_str_equal(name, "Id")) return g_variant_new_string("STranslate.Linux");
-    if (g_str_equal(name, "Title")) return g_variant_new_string("STranslate Linux");
+    if (g_str_equal(name, "Id")) return g_variant_new_string("shiyi");
+    if (g_str_equal(name, "Title")) return g_variant_new_string("拾译");
     if (g_str_equal(name, "IconName")) return g_variant_new_string(icon_path);
     if (g_str_equal(name, "Menu")) return g_variant_new_object_path("/Menu");
     if (g_str_equal(name, "ItemIsMenu")) return g_variant_new_boolean(FALSE);
