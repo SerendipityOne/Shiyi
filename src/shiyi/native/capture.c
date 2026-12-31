@@ -191,37 +191,31 @@ static void prepare_backdrop(GdkWindow *target)
     XSetWindowBackgroundPixmap(display, xid, backdrop_pixels);
 }
 
-/* 只把框内还原成原始像素，边框画在选区外，避免遮住贴边的小字。 */
+/* 遮罩、原色预览和 OCR 共用底图像素坐标。边框保持两个 GTK 逻辑像素宽，画在选区外。 */
 static gboolean draw_selection(GtkWidget *widget, cairo_t *cr, gpointer data)
 {
-    gboolean has_selection = dragging && selection.width > 0 && selection.height > 0;
     cairo_save(cr);
     cairo_scale(cr, 1.0 / scale, 1.0 / scale);
     cairo_set_source_surface(cr, backdrop, 0, 0);
     cairo_paint(cr);
-    if (has_selection) {
+    if (dragging && selection.width > 0 && selection.height > 0) {
         cairo_set_source_surface(cr, snapshot, 0, 0);
-        cairo_rectangle(cr, selection.x * scale, selection.y * scale, selection.width * scale, selection.height * scale);
+        cairo_rectangle(cr, selection.x, selection.y, selection.width, selection.height);
         cairo_fill(cr);
-    }
-    cairo_restore(cr);
-    if (has_selection) {
         cairo_set_source_rgb(cr, 0.08, 0.72, 0.65);
-        cairo_set_line_width(cr, 2);
-        cairo_rectangle(cr, selection.x - 1, selection.y - 1, selection.width + 2, selection.height + 2);
+        cairo_set_line_width(cr, 2 * scale);
+        cairo_rectangle(cr, selection.x - scale, selection.y - scale,
+                        selection.width + 2 * scale, selection.height + 2 * scale);
         cairo_stroke(cr);
     }
+    cairo_restore(cr);
     return TRUE;
 }
 
-/* 框线在选区之外，需要单独刷新。 */
-static void invalidate_border(void)
+/* 指针可能落在半个逻辑像素处。先换算到底图像素再取整，跨屏拖动时截到本屏边界。 */
+static int pixel_at(double position, int limit)
 {
-    int x = selection.x - 2, y = selection.y - 2;
-    gtk_widget_queue_draw_area(overlay, x, y, selection.width + 4, 4);
-    gtk_widget_queue_draw_area(overlay, x, y + selection.height, selection.width + 4, 4);
-    gtk_widget_queue_draw_area(overlay, x, y, 4, selection.height + 4);
-    gtk_widget_queue_draw_area(overlay, x + selection.width, y, 4, selection.height + 4);
+    return CLAMP((int)(position * scale + 0.5), 0, limit);
 }
 
 /* 允许从任意角落开始框选。 */
@@ -229,30 +223,36 @@ static gboolean on_press(GtkWidget *widget, GdkEventButton *event, gpointer data
 {
     if (event->button != 1) return FALSE;
     dragging = TRUE;
-    start_x = event->x;
-    start_y = event->y;
+    start_x = pixel_at(event->x, width);
+    start_y = pixel_at(event->y, height);
     selection = (GdkRectangle){ start_x, start_y, 0, 0 };
     return TRUE;
 }
 
-/* 指针离开屏幕时也将选区限制在底图范围内。 */
-static void update_selection(int x, int y)
+/* 反向拖动时仍以左上角为裁图原点。 */
+static void update_selection(double pointer_x, double pointer_y)
 {
-    x = CLAMP(x, 0, width / scale);
-    y = CLAMP(y, 0, height / scale);
+    int x = pixel_at(pointer_x, width);
+    int y = pixel_at(pointer_y, height);
     selection = (GdkRectangle){ MIN(x, start_x), MIN(y, start_y), abs(x - start_x), abs(y - start_y) };
 }
 
-/* 新旧选区的差集需要切换明暗，重叠的内部不重画。GTK 会将边框更新合并到同一帧。 */
+/* 只刷新选区差集。向外取整到 GTK 逻辑坐标，再给新旧框线各留两像素。 */
 static gboolean on_motion(GtkWidget *widget, GdkEventMotion *event, gpointer data)
 {
     if (!dragging) return FALSE;
     cairo_region_t *changed = cairo_region_create_rectangle(&selection);
-    invalidate_border();
     update_selection(event->x, event->y);
-    invalidate_border();
     cairo_region_xor_rectangle(changed, &selection);
-    gtk_widget_queue_draw_region(widget, changed);
+    int count = cairo_region_num_rectangles(changed);
+    for (int i = 0; i < count; i++) {
+        GdkRectangle rect;
+        cairo_region_get_rectangle(changed, i, &rect);
+        int x = rect.x / scale, y = rect.y / scale;
+        int right = (rect.x + rect.width + scale - 1) / scale;
+        int bottom = (rect.y + rect.height + scale - 1) / scale;
+        gtk_widget_queue_draw_area(widget, x - 2, y - 2, right - x + 4, bottom - y + 4);
+    }
     cairo_region_destroy(changed);
     return TRUE;
 }
@@ -283,19 +283,38 @@ static void layout_changed(GdkScreen *screen, gpointer data)
     finish(NULL, NULL);
 }
 
-/* 按实际缩放比例读取选区，以 PNG 管道交给 OCR，避免落盘。 */
+/* 桌面可能把全屏窗口放到另一屏。松手时以实际窗口位置和缩放核对底图，防止误读。 */
+static gboolean overlay_matches_snapshot(GdkWindow *layer)
+{
+    Display *display = GDK_WINDOW_XDISPLAY(layer);
+    Window child;
+    int x, y;
+    return XTranslateCoordinates(display, GDK_WINDOW_XID(layer), DefaultRootWindow(display),
+                                 0, 0, &x, &y, &child) &&
+           x == monitor_area.x * scale && y == monitor_area.y * scale &&
+           gdk_window_get_scale_factor(layer) == scale &&
+           gdk_window_get_width(layer) == monitor_area.width &&
+           gdk_window_get_height(layer) == monitor_area.height;
+}
+
+/* 按预览使用的像素边界读取选区，以 PNG 管道交给 OCR，避免落盘。 */
 static gboolean on_release(GtkWidget *widget, GdkEventButton *event, gpointer data)
 {
     if (!dragging || event->button != 1) return FALSE;
     update_selection(event->x, event->y);
-    int w = selection.width * scale, h = selection.height * scale;
-    if (w < 3 || h < 3) {
+    if (selection.width < 3 || selection.height < 3) {
         close_overlay();
         finish(NULL, NULL);
         return TRUE;
     }
-    g_autoptr(GdkPixbuf) region = gdk_pixbuf_get_from_surface(snapshot, selection.x * scale,
-                                                             selection.y * scale, w, h);
+    if (!overlay_matches_snapshot(event->window)) {
+        log_event("screenshot.cancel", "overlay geometry mismatch");
+        close_overlay();
+        finish(NULL, "选框与屏幕画面不一致，已取消本次截图。请重新框选。");
+        return TRUE;
+    }
+    g_autoptr(GdkPixbuf) region = gdk_pixbuf_get_from_surface(snapshot, selection.x, selection.y,
+                                                             selection.width, selection.height);
     close_overlay();
     g_autoptr(GError) error = NULL;
     char *png = NULL;
@@ -318,7 +337,7 @@ static gboolean on_cancel(GtkWidget *widget, GdkEvent *event, gpointer data)
     return TRUE;
 }
 
-/* 根窗口坐标仅用于取底图。遮罩和选区均以目标屏左上角为原点，避免重复叠加偏移。 */
+/* X11 混合缩放由桌面在输出时完成。取底图只用根窗口的 GTK 缩放，不再乘每屏百分比。 */
 static gboolean show_overlay(gpointer data)
 {
     pending_overlay = 0;

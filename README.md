@@ -6,7 +6,7 @@
 
 **[下载拾译](https://github.com/SerendipityOne/Shiyi/releases/latest)** · [安装与升级](#安装与升级) · [首次使用](#首次使用)
 
-适用于 **Ubuntu 24.04 amd64 · GNOME 46**。v0.5.0 新增 [X11 多显示器支持](#x11-多显示器)。运行 `echo "$XDG_SESSION_TYPE"` 可查看当前会话，无需切换桌面。使用 Wayland 时请先阅读[截图与快捷键说明](#wayland-截图与快捷键)。
+适用于 **Ubuntu 24.04 amd64 · GNOME 46**。v0.6.0 支持 [X11 多显示器混合缩放](#x11-多显示器)。运行 `echo "$XDG_SESSION_TYPE"` 可查看当前会话，无需切换桌面。使用 Wayland 时请先阅读[截图与快捷键说明](#wayland-截图与快捷键)。
 
 ## 功能
 
@@ -45,7 +45,9 @@ X11 截图时，屏幕会先变暗。按住鼠标左键拖动，框内恢复原�
 
 ## X11 多显示器
 
-支持相同缩放比例的扩展桌面，可使用不同分辨率的屏幕，左右或上下排列。每次只框选一块屏幕，其他屏幕保持正常显示。
+扩展桌面可以使用不同的分辨率和缩放比例，左右或上下排列。每次只框选一块屏幕，其他屏幕保持正常显示。浮窗跟随系统缩放，空间不足时会缩小到可用区域内。
+
+在 Ubuntu 24.04 GNOME 46 的 X11 虚拟双屏上，已验证一屏 100%、另一屏分别为 125%、150% 和 200% 的组合。其他比例仍可尝试。拾译会核对框选窗口与截图的位置、大小和缩放，发现不一致时会提示并取消本次截图，不识别、不复制、不发送翻译请求。
 
 | 操作 | 选择哪块屏幕 |
 | --- | --- |
@@ -78,11 +80,11 @@ X11 截图时，屏幕会先变暗。按住鼠标左键拖动，框内恢复原�
 
 ### Ubuntu 安装包（从 v0.3.0 起）
 
-从 [GitHub Releases](https://github.com/SerendipityOne/Shiyi/releases) 下载所选版本的 `.deb` 和同名的 `.sha256` 到同一个目录。以下以 v0.5.0 为例，其他版本请替换文件名。确认校验通过，再用 APT 安装程序及所需依赖。
+从 [GitHub Releases](https://github.com/SerendipityOne/Shiyi/releases) 下载所选版本的 `.deb` 和同名的 `.sha256` 到同一个目录。以下以 v0.6.0 为例，其他版本请替换文件名。确认校验通过，再用 APT 安装程序及所需依赖。
 
 ```bash
-sha256sum -c shiyi_0.5.0_amd64.deb.sha256
-sudo apt install ./shiyi_0.5.0_amd64.deb
+sha256sum -c shiyi_0.6.0_amd64.deb.sha256
+sudo apt install ./shiyi_0.6.0_amd64.deb
 ```
 
 在应用菜单打开「拾译」，或在终端运行 `shiyi`。请确保 GNOME 的 AppIndicator 扩展已启用，以便使用托盘。全新安装默认关闭登录自启，可在托盘或设置中开启。
@@ -103,7 +105,7 @@ tar -xzf Shiyi-linux-x64.tar.gz
 
 ### 运行依赖
 
-当前面向 Ubuntu 24.04、GNOME 46、x86_64 桌面。混合缩放属于实验性支持，其他发行版和窗口管理器尚未适配或验证。
+当前面向 Ubuntu 24.04、GNOME 46、x86_64 桌面。其他发行版和窗口管理器尚未验证。统信 UOS、银河麒麟的已知限制和待测项目见[信创桌面兼容性清单](docs/compatibility.md)。
 
 使用压缩包时请自行安装以下依赖。
 
@@ -162,7 +164,7 @@ bash scripts/build.sh
 python3 scripts/package.py
 ```
 
-脚本会执行原生构建，根据两个可执行文件解析动态库依赖，在 `.artifacts/releases/v0.5.0/` 生成 `.deb`、`.tar.gz` 和各自的 SHA-256 校验文件。
+脚本会执行原生构建，根据两个可执行文件解析动态库依赖，在 `.artifacts/releases/v0.6.0/` 生成 `.deb`、`.tar.gz` 和各自的 SHA-256 校验文件。
 
 ## 从旧版迁移
 
