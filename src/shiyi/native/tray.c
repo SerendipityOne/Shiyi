@@ -1,7 +1,7 @@
 #include "tray.h"
 #include <unistd.h>
 
-static const char *labels[] = { NULL, "打开翻译窗口", "设置", "登录自动启动", NULL, "退出程序" };
+static const char *labels[] = { NULL, "打开拾译", "设置", "登录自动启动", NULL, "退出程序" };
 static const char *commands[] = { NULL, "input", "settings", "autostart", NULL, "quit" };
 static GDBusConnection *connection;
 static TrayAction dispatch;

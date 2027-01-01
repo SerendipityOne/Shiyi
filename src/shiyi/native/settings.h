@@ -6,20 +6,22 @@
 /* 让 JSON 根对象随 GLib 自动指针一起释放。 */
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(json_object, json_object_put)
 
-/* 免密钥接口使用固定地址，与用户的模型配置隔离。 */
-#define PROVIDER_MICROSOFT "Microsoft"
-/* 旧配置沿用原来的 Chat Completions 协议。 */
-#define PROVIDER_CHAT "ChatCompletions"
+/* 数组顺序对应设置中的添加菜单，配置中只持久化稳定的协议名。 */
+typedef enum { BAIDU, YOUDAO, ALIYUN, VOLCENGINE, CHAT, PROVIDER_COUNT } Provider;
+extern const char *const provider_ids[PROVIDER_COUNT];
+extern const char *const provider_names[PROVIDER_COUNT];
+Provider service_provider(json_object *service);
+json_object *active_service(json_object *settings);
+gboolean service_validate(json_object *service, GError **error);
 
 extern const char *const hotkey_names[4];
 
 gboolean is_wayland_session(void);
+gboolean is_ukui_desktop(void);
 const char *json_text(json_object *object, const char *key);
 void set_text(json_object *object, const char *key, const char *text);
-gboolean uses_microsoft(json_object *settings);
 char *program_path(const char *name);
 json_object *settings_load(GError **error);
-gboolean settings_validate(json_object *settings, GError **error);
 gboolean settings_save(json_object *settings, GError **error);
 gboolean autostart_enabled(void);
 gboolean autostart_set(gboolean enabled, GError **error);

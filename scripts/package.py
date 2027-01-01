@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
-"""从同一次原生构建生成 Ubuntu amd64 安装包、便携包和校验文件。"""
+"""从同一次原生构建生成本机 amd64 安装包、便携包和校验文件。"""
 from pathlib import Path
 import os
+import platform
 import shutil
 import subprocess
 import tempfile
 
 from install import write_desktop
 
-VERSION = '0.6.0'
+VERSION = '0.7.0'
 PROJECT = Path(__file__).resolve().parent.parent
 RELEASE = PROJECT / '.artifacts/releases' / f'v{VERSION}'
+# 各发行版的动态库包名不同，合并发布附件时不能覆盖同版本的其他构建。
+SYSTEM = platform.freedesktop_os_release()
+DISTRO = SYSTEM['ID']
+SUFFIX = f"-{DISTRO}{SYSTEM['VERSION_ID']}" if DISTRO in ('deepin', 'openkylin') else ''
 
 
 def main():
     """只在临时目录组装归档，不接触已安装的程序及用户配置。"""
     if subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip() != 'amd64':
-        raise SystemExit('当前仅支持在 Ubuntu 24.04 amd64 上打包。')
+        raise SystemExit('当前仅支持在 amd64 系统上打包。')
     os.umask(0o022)
     subprocess.run(['bash', 'scripts/build.sh'], cwd=PROJECT, check=True)
     RELEASE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=RELEASE) as temp:
         work = Path(temp)
         bundle = stage_bundle(work)
-        archive = RELEASE / 'Shiyi-linux-x64.tar.gz'
+        archive = RELEASE / f'Shiyi-linux-x64{SUFFIX}.tar.gz'
         subprocess.run(['tar', '--sort=name', '--owner=0', '--group=0', '--numeric-owner',
                         '-czf', archive, '-C', work, bundle.name], check=True)
         deb = build_deb(work, bundle)
@@ -60,6 +65,8 @@ def build_deb(work, bundle):
     icons.mkdir(parents=True)
     shutil.copyfile(app / 'Assets/app.svg', icons / 'shiyi.svg')
     write_desktop(share / 'applications/shiyi.desktop', '/usr/bin/shiyi', 'shiyi')
+    if DISTRO == 'openkylin':
+        write_ukui_shortcuts(share / 'applications')
     docs = share / 'doc/shiyi'
     docs.mkdir(parents=True)
     (app / 'LICENSE').rename(docs / 'copyright')
@@ -72,6 +79,9 @@ def build_deb(work, bundle):
     (work / 'debian/control').write_text('Source: shiyi\n\nPackage: shiyi\nArchitecture: amd64\n')
     deps = subprocess.check_output(['dpkg-shlibdeps', '-O', app / 'shiyi-host', app / 'shiyi-ui'],
                                    cwd=work, text=True).strip().removeprefix('shlibs:Depends=')
+    # UKUI 缺少交互式截图接口时才用 grim，其他桌面不引入它。
+    optional = {'ubuntu': 'gnome-shell-extension-appindicator', 'openkylin': 'grim'}
+    recommends = f'Recommends: {optional[DISTRO]}\n' if DISTRO in optional else ''
     (root / 'DEBIAN/control').write_text(f"""Package: shiyi
 Version: {VERSION}
 Architecture: amd64
@@ -81,15 +91,25 @@ Maintainer: SerendipityOne <100694282+SerendipityOne@users.noreply.github.com>
 Homepage: https://github.com/SerendipityOne/Shiyi
 Depends: {deps}, glib-networking, librsvg2-common, xclip, tesseract-ocr,
  tesseract-ocr-eng, tesseract-ocr-chi-sim, tesseract-ocr-chi-tra
-Recommends: gnome-shell-extension-appindicator
-Description: 拾译 · 轻量中英翻译和本地截图文字识别
- 支持选中取词、截图翻译和离线 OCR 复制。可选免密钥微软翻译或自定义模型。
- 适用于 Ubuntu 24.04 GNOME，支持 X11 多屏混合缩放截图和原生 Wayland。
- Wayland 截图使用 GNOME 系统截图，快捷键需在系统设置中绑定。
+{recommends}Description: 拾译 · 轻量中英翻译和本地截图文字识别
+ 支持选中取词、截图翻译和离线 OCR。支持多个翻译服务和系统密钥环。
+ X11 支持多屏混合缩放。Wayland 需手动绑定快捷键，UKUI 可用 grim 截图。
 """, encoding='utf-8')
-    deb = RELEASE / f'shiyi_{VERSION}_amd64.deb'
+    deb = RELEASE / f'shiyi{SUFFIX}_{VERSION}_amd64.deb'
     subprocess.run(['dpkg-deb', '--root-owner-group', '--build', root, deb], check=True)
     return deb
+
+
+def write_ukui_shortcuts(directory):
+    """UKUI 要求选择应用文件，NoDisplay 避免应用菜单出现四个额外图标。"""
+    for action, name in (('input', '输入'), ('selection', '取词'),
+                         ('screenshot', '截图'), ('ocr-copy', '仅 OCR')):
+        entry = directory / f'shiyi-{action}.desktop'
+        entry.write_text(
+            f'[Desktop Entry]\nType=Application\nName=拾译 · {name}\nIcon=shiyi\n'
+            f'Exec=/usr/bin/shiyi --{action}\nTerminal=false\nNoDisplay=true\n',
+            encoding='utf-8')
+        subprocess.run(['desktop-file-validate', entry], check=True)
 
 
 if __name__ == '__main__':

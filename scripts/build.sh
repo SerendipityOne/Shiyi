@@ -15,14 +15,16 @@ fi
 mkdir -p "$out/Assets"
 # 后台只链接待机所需的库，GTK 和 HTTP 客户端由界面进程按需加载。
 host_flags=$(pkg-config --cflags --libs gio-2.0 x11 json-c)
-ui_flags=$(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 x11 libsoup-3.0 json-c)
+ui_flags=$(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0 x11 libsoup-3.0 json-c libsecret-1)
 cc "${flags[@]}" "${common[@]}" "$src/host.c" "$src/tray.c" -o "$out/shiyi-host" $host_flags
 cc "${flags[@]}" "${common[@]}" "$src/ui.c" "$src/editor.c" "$src/capture.c" \
-    "$src/translation.c" -o "$out/shiyi-ui" $ui_flags
+    "$src/credentials.c" "$src/providers.c" "$src/translation.c" -o "$out/shiyi-ui" $ui_flags
 ln -sfn shiyi-host "$out/shiyi"
 cp src/shiyi/Assets/{app.svg,shiyi.css} "$out/Assets/"
-# 标题栏复用构建时生成的位图，避免界面常驻 SVG 渲染库。
-gdk-pixbuf-thumbnailer -s 128 "$out/Assets/app.svg" "$out/Assets/shiyi.png"
+# 部分桌面不再提供 gdk-pixbuf-thumbnailer，直接使用 GTK 已依赖的 GdkPixbuf。
+pixbuf_flags=$(pkg-config --cflags --libs gdk-pixbuf-2.0)
+cc "${flags[@]}" scripts/thumbnail.c -o .artifacts/thumbnail $pixbuf_flags
+.artifacts/thumbnail "$out/Assets/app.svg" "$out/Assets/shiyi.png"
 cp LICENSE THIRD-PARTY-NOTICES.md "$out/"
 cp docs/running.md "$out/README.md"
 printf '运行包：%s/%s/shiyi\n' "$project_root" "$out"

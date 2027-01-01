@@ -40,12 +40,14 @@
 #status { font-size: 0.91em; color: @muted; }
 #shiyi textview, #shiyi textview text, #placeholder {
     font-size: 16px;
-    background-color: transparent;
     color: @ink;
 }
-#shiyi textview { border-left: 2px solid transparent; }
-#shiyi textview:focus { border-left-color: @focus; }
-#placeholder { color: @muted; margin: 5px 10px; }
+/* DDE 缩放窗口后透明文本层可能残留上一帧，使用所在区域的底色重绘。 */
+#shiyi #source textview, #shiyi #source textview text { background: @paper; }
+#shiyi #result textview, #shiyi #result textview text { background: @sheet; }
+#shiyi textview { border: none; }
+#shiyi textview:focus text { box-shadow: inset 2px 0 @focus; }
+#placeholder { background-color: transparent; color: @muted; margin: 5px 10px; }
 #shiyi button, #preferences .dialog-action-area button {
     background: transparent;
     color: @ink;
@@ -61,9 +63,9 @@
     outline-offset: -2px;
 }
 #shiyi headerbar button { padding: 0 7px; }
-#shiyi #actions button, #shiyi #result button, #shiyi #direction { background: alpha(@ink, 0.055); }
+#shiyi #actions button, #shiyi #result button, #shiyi #direction, #shiyi #engine { background: alpha(@ink, 0.055); }
 #shiyi button:hover, #shiyi #actions button:hover, #shiyi #result button:hover,
-#shiyi #direction:hover, #preferences .dialog-action-area button:hover { background: @hover; }
+#shiyi #direction:hover, #shiyi #engine:hover, #preferences .dialog-action-area button:hover { background: @hover; }
 #shiyi button:active, #shiyi #actions button:active, #shiyi #result button:active { background: alpha(@ink, 0.15); }
 #shiyi button:checked, #shiyi #direction:checked { background: @ink; color: @paper; }
 #shiyi #actions button.primary, #shiyi #welcome button.primary, #preferences button.primary {
@@ -81,7 +83,5 @@
 #shiyi #actions button.primary:hover, #shiyi #welcome button.primary:hover, #preferences button.primary:hover { background: #ffb781; }
 #shiyi #actions button.primary:active, #shiyi #welcome button.primary:active, #preferences button.primary:active { background: #f38b47; }
 #preferences .heading { margin: 6px 0 2px; }
-/* 分段按钮只显示文字，避免主题为隐藏的单选标记加载 SVG。 */
-#preferences .linked radio { background-image: none; -gtk-icon-source: none; }
 #preferences .dim-label { opacity: 1; font-size: 0.92em; color: @muted; }
 #preferences entry { border-radius: 7px; min-height: 34px; }

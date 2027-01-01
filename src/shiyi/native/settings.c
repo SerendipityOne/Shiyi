@@ -13,6 +13,14 @@ gboolean is_wayland_session(void)
     return g_strcmp0(g_getenv("XDG_SESSION_TYPE"), "wayland") == 0;
 }
 
+/* 桌面标识可以有多个。截图和快捷键引导必须对同一组 UKUI 会话生效。 */
+gboolean is_ukui_desktop(void)
+{
+    const char *desktop = g_getenv("XDG_CURRENT_DESKTOP");
+    g_auto(GStrv) names = g_strsplit(desktop ? desktop : "", ":", -1);
+    return g_strv_contains((const char *const *)names, "UKUI");
+}
+
 /* 从实际程序目录定位同一运行包，兼容应用菜单和任意工作目录。 */
 char *program_path(const char *name)
 {
@@ -35,10 +43,29 @@ void set_text(json_object *object, const char *key, const char *text)
     json_object_object_add(object, key, json_object_new_string(text));
 }
 
-/* 引导和请求使用同一项已保存的服务选择，不根据密钥猜测。 */
-gboolean uses_microsoft(json_object *settings)
+const char *const provider_ids[] = { "Baidu", "Youdao", "Aliyun", "Volcengine", "ChatCompletions" };
+const char *const provider_names[] = { "百度翻译", "有道翻译", "阿里云翻译", "火山引擎", "自定义 API" };
+
+/* 旧版 ChatCompletions 沿用原协议名，未知协议在加载时拒绝。 */
+Provider service_provider(json_object *service)
 {
-    return g_str_equal(json_text(settings, "Provider"), PROVIDER_MICROSOFT);
+    const char *id = json_text(service, "Provider");
+    for (int i = 0; i < PROVIDER_COUNT; ++i)
+        if (g_strcmp0(id, provider_ids[i]) == 0) return i;
+    return PROVIDER_COUNT;
+}
+
+/* 空标识表示仅 OCR，找不到服务时不得自动选择另一家。 */
+json_object *active_service(json_object *settings)
+{
+    const char *id = json_text(settings, "ActiveService");
+    json_object *services = json_object_object_get(settings, "Services");
+    if (!id || !*id) return NULL;
+    for (size_t i = 0; i < json_object_array_length(services); i++) {
+        json_object *service = json_object_array_get_idx(services, i);
+        if (g_strcmp0(json_text(service, "Id"), id) == 0) return service;
+    }
+    return NULL;
 }
 
 /* 明文 HTTP 只允许回环地址，保持原有本地服务兼容性。 */
@@ -54,36 +81,124 @@ static gboolean endpoint_valid(const char *endpoint)
     return !g_ascii_strcasecmp(host, "localhost") || (address && g_inet_address_get_is_loopback(address));
 }
 
-/* 文件和设置对话框共用同一个入口，方向值与旧版枚举顺序一致。 */
-gboolean settings_validate(json_object *settings, GError **error)
+/* 表单和文件共用服务校验，凭据存放位置不参与连接测试。 */
+gboolean service_validate(json_object *service, GError **error)
+{
+    const char *name = json_text(service, "Name");
+    const char *endpoint = json_text(service, "Endpoint");
+    const char *model = json_text(service, "Model");
+    const char *app = json_text(service, "AppId");
+    Provider provider = service_provider(service);
+    const char *message = NULL;
+    if (provider == PROVIDER_COUNT)
+        message = "翻译服务类型无效。";
+    else if (!name || !name[strspn(name, " \t\r\n")] || g_str_equal(name, "仅 OCR"))
+        message = "请填写服务名称，不能使用「仅 OCR」。";
+    else if (provider == CHAT && (!endpoint || !endpoint_valid(endpoint)))
+        message = "请填写完整的 HTTPS 接口地址，本机回环地址也可使用 HTTP。";
+    else if (provider == CHAT && (!model || !model[strspn(model, " \t\r\n")]))
+        message = "请填写模型名称。";
+    else if (provider != CHAT && (!app || !*app || strpbrk(app, " \t\r\n")))
+        message = "请填写应用 ID 或访问密钥 ID。";
+    if (!message) return TRUE;
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, message);
+    return FALSE;
+}
+
+/* 密钥环和临时密钥只能保存引用，不能把凭据随界面偏好写回文件。 */
+static gboolean valid_storage(json_object *service)
+{
+    const char *storage = json_text(service, "Storage");
+    if (!storage) return FALSE;
+    if (g_str_equal(storage, "local") || g_str_equal(storage, "legacy")) {
+        const char *key = json_text(service, "ApiKey");
+        return key && *key && !strpbrk(key, "\r\n");
+    }
+    if (json_object_object_get_ex(service, "ApiKey", NULL)) return FALSE;
+    if (g_str_equal(storage, "keyring")) {
+        const char *ref = json_text(service, "KeyRef");
+        return ref && *ref;
+    }
+    return g_str_equal(storage, "session") ||
+           (g_str_equal(storage, "none") && service_provider(service) == CHAT);
+}
+
+/* 拒绝重复标识，避免把一个账号的凭据用于另一项服务。 */
+static gboolean settings_validate(json_object *settings, GError **error)
+{
+    json_object *services = json_object_object_get(settings, "Services");
+    json_object *direction = json_object_object_get(settings, "Direction");
+    const char *active = json_text(settings, "ActiveService");
+    const char *message = NULL;
+    if (!active || !json_object_is_type(services, json_type_array))
+        message = "翻译服务列表无效。";
+    else if (json_object_object_get_ex(settings, "WaylandScreenshotNoticeSeen", NULL) &&
+             !json_object_is_type(json_object_object_get(settings, "WaylandScreenshotNoticeSeen"), json_type_boolean))
+        message = "Wayland 截图提示的配置格式无效。";
+    else if (!json_object_is_type(direction, json_type_int) ||
+             json_object_get_int(direction) < 0 || json_object_get_int(direction) > 2)
+        message = "翻译方向无效。";
+    else if (!json_object_is_type(json_object_object_get(settings, "IsPinned"), json_type_boolean))
+        message = "置顶选项的配置格式无效。";
+    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_names); i++)
+        if (!json_text(settings, hotkey_names[i])) message = "快捷键的配置格式无效。";
+    g_autoptr(GHashTable) ids = g_hash_table_new(g_str_hash, g_str_equal);
+    for (size_t i = 0; !message && i < json_object_array_length(services); i++) {
+        json_object *service = json_object_array_get_idx(services, i);
+        if (!service_validate(service, error)) return FALSE;
+        const char *id = json_text(service, "Id");
+        if (!id || !*id || !g_hash_table_add(ids, (gpointer)id) || !valid_storage(service))
+            message = "翻译服务标识或密钥配置无效。";
+    }
+    if (!message && *active && !active_service(settings)) message = "已选服务不存在。";
+    if (!message) return TRUE;
+    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, message);
+    return FALSE;
+}
+
+/* 旧版只存一组模型。微软用户保留曾配置过的模型，但不自动联网。 */
+static gboolean import_legacy(json_object *settings, GError **error)
 {
     const char *provider = json_text(settings, "Provider");
     const char *endpoint = json_text(settings, "Endpoint");
     const char *model = json_text(settings, "Model");
-    json_object *direction = json_object_object_get(settings, "Direction");
-    const char *message = NULL;
-    if (!provider || (!g_str_equal(provider, PROVIDER_CHAT) && !g_str_equal(provider, PROVIDER_MICROSOFT)))
-        message = "翻译服务无效。";
-    else if (!json_object_is_type(json_object_object_get(settings, "MicrosoftGuideDismissed"), json_type_boolean))
-        message = "微软翻译引导选项的配置格式无效。";
-    else if (json_object_object_get_ex(settings, "WaylandScreenshotNoticeSeen", NULL) &&
-             !json_object_is_type(json_object_object_get(settings, "WaylandScreenshotNoticeSeen"), json_type_boolean))
-        message = "Wayland 截图提示的配置格式无效。";
-    else if (!endpoint || !endpoint_valid(endpoint))
-        message = "请填写完整的 HTTPS 接口地址，本地回环服务也可使用 HTTP。";
-    else if (!model || !*model || strspn(model, " \t\r\n") == strlen(model))
-        message = "请填写模型名称。";
-    else if (!json_object_is_type(direction, json_type_int) ||
-             json_object_get_int(direction) < 0 || json_object_get_int(direction) > 2)
-        message = "翻译方向无效。";
-    else if (!json_text(settings, "ApiKey") ||
-             !json_object_is_type(json_object_object_get(settings, "IsPinned"), json_type_boolean))
-        message = "密钥或置顶选项的配置格式无效。";
-    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_names); i++)
-        if (!json_text(settings, hotkey_names[i])) message = "快捷键的配置格式无效。";
-    if (!message) return TRUE;
-    g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, message);
-    return FALSE;
+    const char *key = json_text(settings, "ApiKey");
+    gboolean was_chat = provider ? g_str_equal(provider, provider_ids[CHAT])
+                                 : (key || endpoint || model);
+    const char *old_fields[] = { "Provider", "Endpoint", "Model", "ApiKey" };
+    for (size_t i = 0; i < G_N_ELEMENTS(old_fields); i++) {
+        const char *field = old_fields[i];
+        if (json_object_object_get_ex(settings, field, NULL) && !json_text(settings, field)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "旧服务字段格式无效。");
+            return FALSE;
+        }
+    }
+    if (provider && !was_chat && !g_str_equal(provider, "Microsoft")) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "未知的旧翻译服务。");
+        return FALSE;
+    }
+
+    json_object *services = json_object_new_array();
+    json_object_object_add(settings, "Services", services);
+    set_text(settings, "ActiveService", "");
+    const char *default_url = "https://api.deepseek.com/chat/completions";
+    if (was_chat || (key && *key) || (endpoint && !g_str_equal(endpoint, default_url)) ||
+        (model && !g_str_equal(model, "deepseek-v4-flash"))) {
+        json_object *service = json_object_new_object();
+        json_object_array_add(services, service);
+        g_autofree char *id = g_uuid_string_random();
+        set_text(service, "Id", id);
+        set_text(service, "Provider", provider_ids[CHAT]);
+        set_text(service, "Name", endpoint && !g_str_equal(endpoint, default_url) ? "自定义" : "DeepSeek");
+        set_text(service, "Endpoint", endpoint ? endpoint : default_url);
+        set_text(service, "Model", model ? model : "deepseek-v4-flash");
+        set_text(service, "Storage", key && *key ? "legacy" : "session");
+        if (key && *key) set_text(service, "ApiKey", key);
+        if (was_chat) set_text(settings, "ActiveService", id);
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(old_fields); ++i) json_object_object_del(settings, old_fields[i]);
+    json_object_object_del(settings, "MicrosoftGuideDismissed");
+    return TRUE;
 }
 
 /* 只在字段缺失时填入默认值，损坏的文件不可被默认配置覆盖。 */
@@ -102,24 +217,18 @@ json_object *settings_load(GError **error)
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "配置文件格式无效，原文件已保留。");
             return NULL;
         }
-    } else {
-        /* 只有全新安装默认使用微软，旧配置即使缺少密钥也不改变文字的发送目的地。 */
-        settings = json_object_new_object();
-        set_text(settings, "Provider", PROVIDER_MICROSOFT);
-    }
+    } else settings = json_object_new_object();
 
-    const char *names[] = { "Provider", "Endpoint", "Model", "ApiKey",
-                            hotkey_names[0], hotkey_names[1], hotkey_names[2], hotkey_names[3] };
-    const char *defaults[] = { PROVIDER_CHAT, "https://api.deepseek.com/chat/completions", "deepseek-v4-flash", "",
-                               "Ctrl+Alt+Space", "Ctrl+Alt+G", "Ctrl+Alt+O", "Ctrl+Alt+E" };
-    for (size_t i = 0; i < G_N_ELEMENTS(names); i++)
-        if (!json_object_object_get_ex(settings, names[i], NULL)) set_text(settings, names[i], defaults[i]);
+    if (!json_object_object_get_ex(settings, "Services", NULL) && !import_legacy(settings, error))
+        return NULL;
+    const char *defaults[] = { "Ctrl+Alt+Space", "Ctrl+Alt+G", "Ctrl+Alt+O", "Ctrl+Alt+E" };
+    for (size_t i = 0; i < G_N_ELEMENTS(hotkey_names); i++)
+        if (!json_object_object_get_ex(settings, hotkey_names[i], NULL))
+            set_text(settings, hotkey_names[i], defaults[i]);
     if (!json_object_object_get_ex(settings, "Direction", NULL))
         json_object_object_add(settings, "Direction", json_object_new_int(0));
     if (!json_object_object_get_ex(settings, "IsPinned", NULL))
         json_object_object_add(settings, "IsPinned", json_object_new_boolean(FALSE));
-    if (!json_object_object_get_ex(settings, "MicrosoftGuideDismissed", NULL))
-        json_object_object_add(settings, "MicrosoftGuideDismissed", json_object_new_boolean(FALSE));
     if (!settings_validate(settings, error)) return NULL;
     return g_steal_pointer(&settings);
 }
@@ -176,6 +285,7 @@ gboolean autostart_enabled(void)
     g_autofree char *file = g_build_filename(g_get_user_config_dir(), "autostart", "shiyi.desktop", NULL);
     g_autoptr(GKeyFile) item = g_key_file_new();
     return g_key_file_load_from_file(item, file, G_KEY_FILE_NONE, NULL) &&
+           !g_key_file_get_boolean(item, "Desktop Entry", "Hidden", NULL) &&
            g_key_file_get_boolean(item, "Desktop Entry", "X-GNOME-Autostart-enabled", NULL);
 }
 
@@ -214,6 +324,8 @@ gboolean autostart_set(gboolean enabled, GError **error)
     /* 用户卸载软件后，桌面应跳过保留在个人目录的自启项。 */
     g_key_file_set_string(item, group, "TryExec", path);
     g_key_file_set_string(item, group, "Exec", command->str);
+    /* 其他桌面通过标准的 Hidden 字段识别已关闭的启动项。 */
+    g_key_file_set_boolean(item, group, "Hidden", !enabled);
     g_key_file_set_boolean(item, group, "X-GNOME-Autostart-enabled", enabled);
     return g_key_file_save_to_file(item, file, error);
 }

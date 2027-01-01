@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "credentials.h"
 #include "hotkeys.h"
 #include "translation.h"
 #include "capture.h"
@@ -7,7 +8,9 @@
 #include <stdio.h>
 #include <string.h>
 
-static GtkWidget *window, *dialog, *welcome, *welcome_hint, *dismiss;
+static GtkWidget *window, *dialog, *engine, *engine_label, *screenshot_button;
+static GtkWidget *result_box, *ocr_bar, *ocr_status, *add_button;
+static gboolean compact;
 static GtkWidget *input, *output, *status, *submit, *pin, *direction;
 static json_object *settings;
 static guint idle_timer;
@@ -39,6 +42,7 @@ static void replace_text(GtkWidget *view, const char *text)
 void show_status(const char *message)
 {
     gtk_label_set_text(GTK_LABEL(status), message);
+    gtk_label_set_text(GTK_LABEL(ocr_status), message);
 }
 
 /* 托盘勾选只反映已经写入的状态。 */
@@ -47,7 +51,7 @@ void report_autostart(void)
     g_print("autostart %d\n", autostart_enabled());
 }
 
-/* 只在内存中传递当前会话，配置和密钥不经过管道。 */
+/* 托盘与界面之间的匿名管道只传会话和临时密钥，不保存到配置或日志。 */
 static gboolean release_if_idle(gpointer data)
 {
     if (capturing() || translating() || dialog || focus_timer) return G_SOURCE_CONTINUE;
@@ -57,6 +61,7 @@ static gboolean release_if_idle(gpointer data)
     set_text(session, "Input", original);
     set_text(session, "Output", translated);
     set_text(session, "Status", gtk_label_get_text(GTK_LABEL(status)));
+    credentials_snapshot(session);
     printf("session %s\n", json_object_to_json_string_ext(session, JSON_C_TO_STRING_PLAIN));
     idle_timer = 0;
     gtk_main_quit();
@@ -98,26 +103,31 @@ static void monitor_removed(GdkDisplay *display, GdkMonitor *monitor, gpointer d
 }
 
 /* GTK 窗口尺寸不含自绘标题栏。将它计入可见高度，排除四周的透明阴影。 */
-static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
+static void center_window(GdkMonitor *monitor)
 {
-    GdkMonitor *monitor = target_monitor ? target_monitor : pointer_monitor();
-    if (!monitor) return FALSE;
+    if (!monitor) return;
     GdkRectangle area, workarea;
     int width, height;
     gdk_monitor_get_geometry(monitor, &area);
     gdk_monitor_get_workarea(monitor, &workarea);
-    gtk_window_get_size(GTK_WINDOW(widget), &width, &height);
-    int title_height = gtk_widget_get_allocated_height(gtk_window_get_titlebar(GTK_WINDOW(widget)));
+    gtk_window_get_size(GTK_WINDOW(window), &width, &height);
+    int title_height = gtk_widget_get_allocated_height(gtk_window_get_titlebar(GTK_WINDOW(window)));
     height += title_height;
     /* 从大屏唤回小屏时，只在放不下时收缩浮窗，给桌面面板留出空间。 */
     if (width > workarea.width || height > workarea.height) {
         area = workarea;
         width = MIN(width, area.width);
         height = MIN(height, area.height);
-        gtk_window_resize(GTK_WINDOW(widget), width, height - title_height);
+        gtk_window_resize(GTK_WINDOW(window), width, height - title_height);
     }
-    gtk_window_move(GTK_WINDOW(widget), area.x + (area.width - width) / 2,
+    gtk_window_move(GTK_WINDOW(window), area.x + (area.width - width) / 2,
                     area.y + (area.height - height) / 2);
+}
+
+/* 首次显示优先回到触发截图或取词时的屏幕。 */
+static gboolean center_on_map(GtkWidget *widget, GdkEvent *event, gpointer data)
+{
+    center_window(target_monitor ? target_monitor : pointer_monitor());
     return FALSE;
 }
 
@@ -136,6 +146,7 @@ static gboolean hide_if_inactive(gpointer data)
 {
     if (!gtk_widget_get_visible(window) || gtk_window_is_active(GTK_WINDOW(window)) ||
         dialog || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(pin)) ||
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(engine)) ||
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(direction))) return G_SOURCE_REMOVE;
 
     GdkWindow *toplevel = gtk_widget_get_window(window);
@@ -181,14 +192,80 @@ static void translation_finished(const char *message)
     show_status(message);
 }
 
-/* 取词和截图翻译会直接替换当前请求，纯 OCR 不进入此流程。 */
+static void track_dialog(void);
+static void start_translation(void);
+
+/* 只在首次请求缺少密钥时提示，取消不改选择和原文，也不会改投其他服务。 */
+static void key_response(GtkDialog *prompt, int response, gpointer data)
+{
+    if (response != GTK_RESPONSE_ACCEPT) {
+        gtk_widget_destroy(GTK_WIDGET(prompt));
+        show_status("已取消，未发送原文。");
+        return;
+    }
+    g_autofree char *key = g_strdup(gtk_entry_get_text(GTK_ENTRY(data)));
+    if (!*g_strstrip(key)) return;
+    remember_temporary(active_service(settings), key);
+    gtk_widget_destroy(GTK_WIDGET(prompt));
+    start_translation();
+}
+
+/* 主窗口与设置页共享同一个模态窗口守卫，临时凭据只交给当前托盘会话。 */
+static void ask_for_key(json_object *service)
+{
+    dialog = gtk_dialog_new_with_buttons("输入密钥", GTK_WINDOW(window), GTK_DIALOG_MODAL,
+        "取消", GTK_RESPONSE_CANCEL, "本次使用并翻译", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *box = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 16);
+    gtk_box_set_spacing(GTK_BOX(box), 12);
+    const char *message = g_str_equal(json_text(service, "Storage"), "keyring")
+        ? "未读取到「%s」保存的密钥。可取消或临时输入 API 密钥。"
+        : "「%s」需要密钥，退出托盘后清除。";
+    g_autofree char *hint = g_strdup_printf(message, json_text(service, "Name"));
+    gtk_container_add(GTK_CONTAINER(box), gtk_label_new(hint));
+    GtkWidget *entry = gtk_entry_new();
+    gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    gtk_container_add(GTK_CONTAINER(box), entry);
+    track_dialog();
+    g_signal_connect(dialog, "response", G_CALLBACK(key_response), entry);
+    present(dialog);
+    gtk_widget_grab_focus(entry);
+}
+
+/* 仅 OCR 在读取凭据之前返回。截图与取词共用同一个提交入口。 */
 static void start_translation(void)
 {
+    json_object *service = active_service(settings);
+    if (!service) {
+        show_status("仅在本机处理，可编辑或复制原文。");
+        return;
+    }
     g_autofree char *original = buffer_text(input);
+    if (!original[strspn(original, " \t\r\n")]) {
+        show_status("请输入或选中需要翻译的文字。");
+        return;
+    }
+    discard_translation();
+    g_autofree char *key = credential_read(service);
+    if (!key && unlock_keyring(service)) {
+        /* 系统密码窗口取走了焦点，Wayland 需等浮窗重新获得焦点后才允许失焦隐藏。 */
+        had_focus = FALSE;
+        present(window);
+        key = credential_read(service);
+    }
+    if (!key) {
+        gtk_button_set_label(GTK_BUTTON(submit), "翻译");
+        ask_for_key(service);
+        return;
+    }
     replace_text(output, "");
-    show_status(uses_microsoft(settings) ? "正在使用微软翻译…" : "正在翻译…");
+    show_status("正在翻译…");
     gtk_button_set_label(GTK_BUTTON(submit), "停止");
-    translate(settings, original, append_translation, translation_finished);
+    int index = json_object_get_int(json_object_object_get(settings, "Direction"));
+    translate(service, key, index, original, append_translation, translation_finished);
 }
 
 /* Ctrl+Enter 和按钮均按请求状态切换提交或停止。 */
@@ -225,18 +302,6 @@ static void captured(const char *text, const char *error)
     }
     replace_text(input, text);
     start_translation();
-}
-
-/* 试用只回填可编辑的原文。取消时回到原窗口，保留已有内容和剪贴板。 */
-static void preview_ocr_result(const char *text, const char *error)
-{
-    if (error) {
-        captured(NULL, error);
-        return;
-    }
-    show_input();
-    if (text) replace_text(input, text);
-    show_status(text ? "识别完成，可编辑后复制原文。" : "已取消截图。");
 }
 
 /* Wayland 上手动复制时窗口已有焦点。X11 仍由 xclip 在界面退出后持有文字。 */
@@ -403,22 +468,100 @@ static void direction_changed(GtkMenuItem *item, gpointer data)
     save_preference("Direction", json_object_new_int(index));
 }
 
-/* 关闭微软提示不影响模型服务缺少密钥时的配置入口。 */
-static void update_welcome(void)
+/* 异步调整大小完成后再移动。提前移动会令窗口管理器用旧尺寸覆盖展开请求。 */
+static void center_after_resize(GtkWidget *widget, GtkAllocation *size, gpointer data)
 {
-    gboolean is_microsoft = uses_microsoft(settings);
-    const char *key = json_text(settings, "ApiKey");
-    gboolean dismissed = json_object_get_boolean(json_object_object_get(settings, "MicrosoftGuideDismissed"));
-    gtk_label_set_text(GTK_LABEL(welcome_hint), is_microsoft ? "翻译会将文字发送给微软" : "本地识别无需密钥");
-    gtk_widget_set_visible(dismiss, is_microsoft);
-    gtk_widget_set_visible(welcome, is_microsoft ? !dismissed : key[strspn(key, " \t\r\n")] == '\0');
+    if (size->height == GPOINTER_TO_INT(data)) return;
+    g_signal_handlers_disconnect_by_func(widget, center_after_resize, data);
+    center_window(gdk_display_get_monitor_at_window(gtk_widget_get_display(widget), gtk_widget_get_window(widget)));
 }
 
-/* 只记录用户主动关闭的操作，试用 OCR 和正常翻译不会自动收起提示。 */
-static void dismiss_welcome(void)
+/* 隐藏译文区时仍保留标题栏里的引擎选择和独立状态提示。 */
+static void update_mode(void)
 {
-    save_preference("MicrosoftGuideDismissed", json_object_new_boolean(TRUE));
-    update_welcome();
+    json_object *service = active_service(settings);
+    gboolean is_ocr = !service;
+    const char *name = is_ocr ? "仅 OCR" : json_text(service, "Name");
+    g_autofree char *caption = g_strconcat(name, "  ▾", NULL);
+    gtk_label_set_text(GTK_LABEL(engine_label), caption);
+    gtk_widget_set_tooltip_text(engine, name);
+    gtk_button_set_label(GTK_BUTTON(screenshot_button), is_ocr ? "截图识别" : "截图翻译");
+    gtk_widget_set_visible(ocr_bar, is_ocr);
+    gtk_widget_set_visible(add_button, !json_object_array_length(json_object_object_get(settings, "Services")));
+    gtk_widget_set_visible(result_box, !is_ocr);
+    gtk_widget_set_visible(direction, !is_ocr);
+    gtk_widget_set_visible(submit, !is_ocr);
+    if (is_ocr != compact) {
+        compact = is_ocr;
+        int height = compact ? 292 : 520;
+        gtk_window_set_default_size(GTK_WINDOW(window), 560, height);
+        gtk_widget_set_size_request(window, 440, compact ? 210 : 400);
+        if (gtk_widget_get_mapped(window) && !is_wayland_session())
+            g_signal_connect_after(window, "size-allocate", G_CALLBACK(center_after_resize),
+                                   GINT_TO_POINTER(gtk_widget_get_allocated_height(window)));
+        int width;
+        gtk_window_get_size(GTK_WINDOW(window), &width, NULL);
+        gtk_window_resize(GTK_WINDOW(window), width, height);
+    }
+}
+
+/* 在引擎之间切换才自动重译。从仅 OCR 转入时须手动提交现有原文。 */
+static void select_service(GtkMenuItem *item, gpointer data)
+{
+    const char *id = data;
+    const char *previous = json_text(settings, "ActiveService");
+    if (g_str_equal(previous, id)) return;
+    g_autofree char *before = g_strdup(previous);
+    set_text(settings, "ActiveService", id);
+    g_autoptr(GError) error = NULL;
+    if (!settings_save(settings, &error)) {
+        set_text(settings, "ActiveService", before);
+        log_event("service.select", "write failed");
+        show_status(error->message);
+        return;
+    }
+    discard_translation();
+    replace_text(output, "");
+    gtk_button_set_label(GTK_BUTTON(submit), "翻译");
+    update_mode();
+    gtk_widget_grab_focus(input);
+    if (!*id) show_status("仅在本机处理，不发送翻译请求。");
+    else if (!*before) show_status("点击「翻译」或按 Ctrl+Enter 发送原文。");
+    else start_translation();
+}
+
+/* 菜单项保存标识副本。保存设置时 JSON 根对象会被替换。 */
+static void refresh_menu(void)
+{
+    json_object *list = json_object_object_get(settings, "Services");
+    GtkWidget *menu = gtk_menu_new();
+    for (size_t i = 0; i <= json_object_array_length(list); ++i) {
+        json_object *service = i ? json_object_array_get_idx(list, i - 1) : NULL;
+        const char *name = service ? json_text(service, "Name") : "仅 OCR";
+        const char *id = service ? json_text(service, "Id") : "";
+        GtkWidget *item = gtk_menu_item_new_with_label(name);
+        char *saved = g_strdup(id);
+        g_object_set_data_full(G_OBJECT(item), "service-id", saved, g_free);
+        g_signal_connect(item, "activate", G_CALLBACK(select_service), saved);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+    }
+    gtk_widget_show_all(menu);
+    gtk_menu_button_set_popup(GTK_MENU_BUTTON(engine), menu);
+    update_mode();
+}
+
+/* 设置中的新增、修改和删除都不能触发提交，旧账号的译文也不能归给新账号。 */
+static void settings_closed(GtkWidget *widget, gpointer previous)
+{
+    json_object *selected = active_service(settings);
+    if (!json_object_equal(previous, selected)) {
+        discard_translation();
+        replace_text(output, "");
+        gtk_button_set_label(GTK_BUTTON(submit), "翻译");
+        show_status(selected ? "点击「翻译」或按 Ctrl+Enter 发送原文。" : "仅在本机识别。");
+    }
+    json_object_put(previous);
+    refresh_menu();
 }
 
 /* Wayland 的默认窗口装饰会为关闭图标加载 SVG 库。对话框已有取消按钮和 Esc。 */
@@ -439,7 +582,7 @@ static void open_settings(void)
     if (!dialog) {
         dialog = settings_dialog(GTK_WINDOW(window), &settings);
         track_dialog();
-        g_signal_connect_swapped(dialog, "destroy", G_CALLBACK(update_welcome), NULL);
+        g_signal_connect(dialog, "destroy", G_CALLBACK(settings_closed), json_object_get(active_service(settings)));
     }
     present(dialog);
 }
@@ -458,7 +601,7 @@ static void screenshot_notice_response(GtkDialog *notice, int response, gpointer
     capture_text(CAPTURE_AFTER_HIDE, NULL, complete);
 }
 
-/* 三种入口共享首次提示，避免第一次截图后用户才发现系统留存了图片。 */
+/* 各截图入口共享首次提示，避免第一次截图后用户才发现系统留存了图片。 */
 static void start_screenshot(CaptureResult complete)
 {
     if (is_wayland_session() &&
@@ -466,9 +609,13 @@ static void start_screenshot(CaptureResult complete)
         dialog = gtk_dialog_new_with_buttons("拾译 · 首次使用 Wayland 截图", GTK_WINDOW(window),
             GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "取消", GTK_RESPONSE_CANCEL,
             "继续截图", GTK_RESPONSE_ACCEPT, NULL);
-        GtkWidget *description = gtk_label_new(
+        GtkWidget *description = gtk_label_new(is_ukui_desktop() ?
+            "系统没有截图门户时，拾译会用 grim 读取桌面画面。\n"
+            "拖动框选，松开识别，Esc 取消。画面只在内存中处理。\n"
+            "若系统提供截图界面，截图可能被保存或复制。\n"
+            "拾译在本机识别，只有翻译时才发送文字。" :
             "在系统截图界面框选文字，按 Enter 确认，Esc 取消。\n\n"
-            "GNOME 会保存截图并将图片写入剪贴板。\n"
+            "桌面可能保存截图并将图片写入剪贴板。\n"
             "拾译在本机识别，只有翻译时才发送文字。");
         GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
         gtk_container_set_border_width(GTK_CONTAINER(content), 16);
@@ -498,12 +645,6 @@ static void screenshot_from_window(CaptureResult complete)
 static void take_screenshot(void)
 {
     screenshot_from_window(captured);
-}
-
-/* 试用与截图翻译共用框选和识别，完成后不调用翻译接口。 */
-static void try_ocr(void)
-{
-    screenshot_from_window(preview_ocr_result);
 }
 
 /* 提示只覆盖空输入框，不参与选区、复制和翻译请求。 */
@@ -574,7 +715,13 @@ static void build_header(void)
     GtkWidget *title = gtk_label_new("拾译");
     gtk_widget_set_name(title, "brand");
     gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), title);
-    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), gtk_label_new("Shiyi"));
+    engine = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(engine), "仅 OCR  ▾");
+    engine_label = gtk_bin_get_child(GTK_BIN(engine));
+    gtk_label_set_max_width_chars(GTK_LABEL(engine_label), 14);
+    gtk_label_set_ellipsize(GTK_LABEL(engine_label), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_name(engine, "engine");
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(bar), engine);
 
     GtkWidget *close = action_button("×", G_CALLBACK(hide_window));
     gtk_widget_set_name(close, "close");
@@ -588,28 +735,6 @@ static void build_header(void)
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(pin), pinned);
     if (!is_wayland_session()) gtk_window_set_keep_above(GTK_WINDOW(window), pinned);
     g_signal_connect(pin, "toggled", G_CALLBACK(pin_changed), NULL);
-}
-
-/* 唤起窗口时会调用 show_all，不能让它重新展开已收起的引导条。 */
-static void build_welcome(GtkWidget *box)
-{
-    welcome = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    gtk_widget_set_name(welcome, "welcome");
-    gtk_box_pack_start(GTK_BOX(box), welcome, FALSE, FALSE, 0);
-    welcome_hint = gtk_label_new(NULL);
-    gtk_label_set_xalign(GTK_LABEL(welcome_hint), 0);
-    gtk_label_set_line_wrap(GTK_LABEL(welcome_hint), TRUE);
-    gtk_box_pack_start(GTK_BOX(welcome), welcome_hint, TRUE, TRUE, 0);
-    GtkWidget *trial = action_button("试试截图识别", G_CALLBACK(try_ocr));
-    gtk_style_context_add_class(gtk_widget_get_style_context(trial), "primary");
-    gtk_box_pack_start(GTK_BOX(welcome), trial, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(welcome), action_button("配置翻译", G_CALLBACK(open_settings)), FALSE, FALSE, 0);
-    dismiss = action_button("×", G_CALLBACK(dismiss_welcome));
-    gtk_widget_set_tooltip_text(dismiss, "不再显示微软翻译提示");
-    gtk_box_pack_start(GTK_BOX(welcome), dismiss, FALSE, FALSE, 0);
-    gtk_widget_show_all(welcome);
-    gtk_widget_set_no_show_all(welcome, TRUE);
-    update_welcome();
 }
 
 /* 方向选择紧邻原文，截图和手动翻译使用相同的目标语言。 */
@@ -640,7 +765,8 @@ static void build_source(GtkWidget *box)
     row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_name(row, "actions");
     gtk_box_pack_start(GTK_BOX(box), row, FALSE, FALSE, 0);
-    gtk_box_pack_start(GTK_BOX(row), action_button("截图翻译", G_CALLBACK(take_screenshot)), FALSE, FALSE, 0);
+    screenshot_button = action_button("截图翻译", G_CALLBACK(take_screenshot));
+    gtk_box_pack_start(GTK_BOX(row), screenshot_button, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), action_button("粘贴", G_CALLBACK(paste)), FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), action_button("去换行", G_CALLBACK(remove_line_breaks)), FALSE, FALSE, 0);
     submit = action_button("翻译", G_CALLBACK(submit_clicked));
@@ -668,7 +794,7 @@ static void build_result(GtkWidget *box)
     gtk_widget_set_tooltip_text(copy, "复制译文");
     gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
     output = text_area(box, label, FALSE);
-    show_status("Ctrl+Enter 翻译 · Esc 收起");
+
 }
 
 /* 两个文本区共享一块可缩放的浮窗，样式和图标仅在界面进程加载。 */
@@ -690,15 +816,31 @@ static void build_window(void)
     build_header();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_container_add(GTK_CONTAINER(window), box);
-    build_welcome(box);
+    ocr_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_name(ocr_bar, "welcome");
+    gtk_box_pack_start(GTK_BOX(box), ocr_bar, FALSE, FALSE, 0);
+    ocr_status = gtk_label_new(NULL);
+    gtk_widget_set_name(ocr_status, "status");
+    gtk_label_set_xalign(GTK_LABEL(ocr_status), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(ocr_status), TRUE);
+    gtk_box_pack_start(GTK_BOX(ocr_bar), ocr_status, TRUE, TRUE, 0);
+    add_button = action_button("＋ 添加翻译服务", G_CALLBACK(open_settings));
+    gtk_style_context_add_class(gtk_widget_get_style_context(add_button), "primary");
+    gtk_box_pack_end(GTK_BOX(ocr_bar), add_button, FALSE, FALSE, 0);
     GtkWidget *source = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     gtk_widget_set_name(source, "source");
     gtk_box_pack_start(GTK_BOX(box), source, TRUE, TRUE, 0);
     build_source(source);
-    GtkWidget *result = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
-    gtk_widget_set_name(result, "result");
-    gtk_box_pack_start(GTK_BOX(box), result, TRUE, TRUE, 0);
-    build_result(result);
+    result_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    gtk_widget_set_name(result_box, "result");
+    gtk_box_pack_start(GTK_BOX(box), result_box, TRUE, TRUE, 0);
+    build_result(result_box);
+    /* present 使用 show_all，模式相关控件只允许由 update_mode 改变可见性。 */
+    gtk_widget_show_all(box);
+    GtkWidget *managed[] = { ocr_bar, add_button, direction, result_box, submit };
+    for (size_t i = 0; i < G_N_ELEMENTS(managed); ++i) gtk_widget_set_no_show_all(managed[i], TRUE);
+    refresh_menu();
+    show_status(compact ? "本地识别可用 · 文字仅在本机处理" : "Ctrl+Enter 翻译 · Esc 收起");
     if (is_wayland_session()) g_signal_connect(window, "window-state-event", G_CALLBACK(window_state_changed), NULL);
     else {
         g_signal_connect(window, "map-event", G_CALLBACK(center_on_map), NULL);
@@ -760,6 +902,11 @@ static void on_command(GObject *source, GAsyncResult *result, gpointer data)
     g_autofree char *line = g_data_input_stream_read_line_finish(commands, result, NULL, &error);
     if (error) g_warning("读取后台命令失败：%s", error->message);
     if (!line || g_str_equal(line, "quit")) {
+        /* 隐藏子对话框可结束所有 gtk_dialog_run，包括编辑器中的密钥存储选择。 */
+        g_autoptr(GList) windows = gtk_window_list_toplevels();
+        for (GList *node = windows; node; node = node->next)
+            if (node->data != dialog && GTK_IS_DIALOG(node->data))
+                gtk_widget_hide(node->data);
         gtk_main_quit();
         return;
     }
@@ -780,9 +927,11 @@ static void initialize(const char *snapshot)
         g_signal_connect(window, "response", G_CALLBACK(gtk_main_quit), NULL);
         return;
     }
+    g_autoptr(json_object) session = *snapshot ? json_tokener_parse(snapshot) : NULL;
+    credentials_restore(session);
+    migrate_credentials(&settings);
     build_window();
-    if (snapshot && *snapshot) {
-        g_autoptr(json_object) session = json_tokener_parse(snapshot);
+    if (session) {
         replace_text(input, json_text(session, "Input"));
         replace_text(output, json_text(session, "Output"));
         show_status(json_text(session, "Status"));
@@ -805,6 +954,7 @@ int main(int argc, char **argv)
     g_autofree char *snapshot = g_data_input_stream_read_line(commands, NULL, NULL, NULL);
     if (!snapshot) return 1;
     initialize(snapshot);
+    g_clear_pointer(&snapshot, g_free);
     g_data_input_stream_read_line_async(commands, G_PRIORITY_DEFAULT, NULL, on_command, NULL);
     gtk_main();
     cancel_capture();

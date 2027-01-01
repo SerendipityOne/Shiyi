@@ -42,7 +42,7 @@ static void ui_finished(void)
     else grab_keys();
 }
 
-/* 每次仅保留最新一次会话。管道关闭前先读完快照，避免大段文字被截断。 */
+/* 只在内存中保留当前会话及临时凭据。管道关闭前先读完快照，避免大段文字被截断。 */
 static void on_ui_line(GObject *source, GAsyncResult *result, gpointer data)
 {
     GDataInputStream *output = G_DATA_INPUT_STREAM(source);
