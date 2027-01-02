@@ -12,12 +12,13 @@ extern const char *const provider_ids[PROVIDER_COUNT];
 extern const char *const provider_names[PROVIDER_COUNT];
 Provider service_provider(json_object *service);
 json_object *active_service(json_object *settings);
-gboolean service_validate(json_object *service, GError **error);
+gboolean service_validate(json_object *service, gboolean *is_private_http, GError **error);
 
 extern const char *const hotkey_names[4];
 
 gboolean is_wayland_session(void);
 gboolean is_ukui_desktop(void);
+gboolean is_kare_install(const char *path);
 const char *json_text(json_object *object, const char *key);
 void set_text(json_object *object, const char *key, const char *text);
 char *program_path(const char *name);

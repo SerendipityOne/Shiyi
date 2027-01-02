@@ -9,13 +9,13 @@ import tempfile
 
 from install import write_desktop
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 PROJECT = Path(__file__).resolve().parent.parent
 RELEASE = PROJECT / '.artifacts/releases' / f'v{VERSION}'
 # 各发行版的动态库包名不同，合并发布附件时不能覆盖同版本的其他构建。
 SYSTEM = platform.freedesktop_os_release()
 DISTRO = SYSTEM['ID']
-SUFFIX = f"-{DISTRO}{SYSTEM['VERSION_ID']}" if DISTRO in ('deepin', 'openkylin') else ''
+SUFFIX = f"-{DISTRO}{SYSTEM['VERSION_ID']}" if DISTRO in ('deepin', 'openkylin', 'kylin', 'uos') else ''
 
 
 def main():
@@ -65,7 +65,7 @@ def build_deb(work, bundle):
     icons.mkdir(parents=True)
     shutil.copyfile(app / 'Assets/app.svg', icons / 'shiyi.svg')
     write_desktop(share / 'applications/shiyi.desktop', '/usr/bin/shiyi', 'shiyi')
-    if DISTRO == 'openkylin':
+    if DISTRO in ('openkylin', 'kylin'):
         write_ukui_shortcuts(share / 'applications')
     docs = share / 'doc/shiyi'
     docs.mkdir(parents=True)
@@ -79,7 +79,8 @@ def build_deb(work, bundle):
     (work / 'debian/control').write_text('Source: shiyi\n\nPackage: shiyi\nArchitecture: amd64\n')
     deps = subprocess.check_output(['dpkg-shlibdeps', '-O', app / 'shiyi-host', app / 'shiyi-ui'],
                                    cwd=work, text=True).strip().removeprefix('shlibs:Depends=')
-    # UKUI 缺少交互式截图接口时才用 grim，其他桌面不引入它。
+    # 银河麒麟 V11 的默认 Wayland 会话没有截图门户，也未预装 grim，剪贴板由 GTK 处理。
+    deps += ', grim' if DISTRO == 'kylin' else ', xclip'
     optional = {'ubuntu': 'gnome-shell-extension-appindicator', 'openkylin': 'grim'}
     recommends = f'Recommends: {optional[DISTRO]}\n' if DISTRO in optional else ''
     (root / 'DEBIAN/control').write_text(f"""Package: shiyi
@@ -89,7 +90,7 @@ Section: utils
 Priority: optional
 Maintainer: SerendipityOne <100694282+SerendipityOne@users.noreply.github.com>
 Homepage: https://github.com/SerendipityOne/Shiyi
-Depends: {deps}, glib-networking, librsvg2-common, xclip, tesseract-ocr,
+Depends: {deps}, glib-networking, librsvg2-common, tesseract-ocr,
  tesseract-ocr-eng, tesseract-ocr-chi-sim, tesseract-ocr-chi-tra
 {recommends}Description: 拾译 · 轻量中英翻译和本地截图文字识别
  支持选中取词、截图翻译和离线 OCR。支持多个翻译服务和系统密钥环。

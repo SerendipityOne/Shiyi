@@ -13,6 +13,7 @@ typedef struct {
     Provider provider;
     size_t index;
     gboolean needs_key;
+    char *confirmed_endpoint;
     GtkWidget *dialog, *name, *endpoint, *model, *app, *key, *storage, *host, *test, *note;
 } ServiceForm;
 static ServiceForm form;
@@ -45,6 +46,31 @@ static void read_field(json_object *service, const char *name, GtkWidget *entry)
     set_text(service, name, g_strstrip(text));
 }
 
+/* 测试连接也会发送密钥。只显示主机和端口，按完整地址记录本次确认。 */
+static gboolean confirm_private_http(const char *endpoint)
+{
+    if (g_strcmp0(form.confirmed_endpoint, endpoint) == 0) return TRUE;
+    g_autoptr(GUri) uri = g_uri_parse(endpoint, G_URI_FLAGS_NONE, NULL);
+    const char *host = g_uri_get_host(uri);
+    int port = g_uri_get_port(uri);
+    g_autofree char *server = g_strdup_printf(strchr(host, ':') ? "[%s]:%d" : "%s:%d",
+                                             host, port < 0 ? 80 : port);
+    GtkWidget *question = gtk_message_dialog_new(GTK_WINDOW(form.dialog),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
+        "允许未加密的内网连接？");
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(question),
+        "%s\n原文和 API Key 会以明文传输。请确认当前网络和服务可信。", server);
+    gtk_dialog_add_buttons(GTK_DIALOG(question), "取消", GTK_RESPONSE_CANCEL,
+                           "确认并继续", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(question), GTK_RESPONSE_CANCEL);
+    int choice = gtk_dialog_run(GTK_DIALOG(question));
+    gtk_widget_destroy(question);
+    if (choice != GTK_RESPONSE_ACCEPT) return FALSE;
+    g_free(form.confirmed_endpoint);
+    form.confirmed_endpoint = g_strdup(endpoint);
+    return TRUE;
+}
+
 /* 服务 ID 不随用户重命名而变化，重名会导致切换时无法区分发送目的地。 */
 static json_object *read_service(const char *key, GError **error)
 {
@@ -59,7 +85,8 @@ static json_object *read_service(const char *key, GError **error)
         read_field(service, "Endpoint", form.endpoint);
         read_field(service, "Model", form.model);
     } else read_field(service, "AppId", form.app);
-    if (!service_validate(service, error)) return NULL;
+    gboolean is_private_http;
+    if (!service_validate(service, &is_private_http, error)) return NULL;
     for (size_t i = 0; i < json_object_array_length(list); ++i) {
         if (i != form.index && g_str_equal(json_text(json_object_array_get_idx(list, i), "Name"), json_text(service, "Name"))) {
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_EXISTS, "该名称已被使用，请换一个名称。");
@@ -73,6 +100,13 @@ static json_object *read_service(const char *key, GError **error)
     if ((!*key && form.provider != CHAT) || strpbrk(key, "\r\n")) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "请填写有效的密钥。");
         return NULL;
+    }
+    if (is_private_http) {
+        if (!confirm_private_http(json_text(service, "Endpoint"))) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "已取消内网 HTTP 连接确认。");
+            return NULL;
+        }
+        set_text(service, "ConfirmedHttpEndpoint", form.confirmed_endpoint);
     }
     set_text(service, "Storage", *key ? gtk_combo_box_get_active_id(GTK_COMBO_BOX(form.storage)) : "none");
     return g_steal_pointer(&service);
@@ -171,6 +205,7 @@ static void edit_service(Provider provider, size_t index)
     json_object *old = json_object_array_get_idx(json_object_object_get(*configuration, "Services"), index);
     g_autofree char *title = g_strdup_printf("%s · %s", old ? "编辑服务" : "添加服务", provider_names[provider]);
     form = (ServiceForm){ .provider = provider, .index = index };
+    form.confirmed_endpoint = g_strdup(json_text(old, "ConfirmedHttpEndpoint"));
     form.dialog = gtk_dialog_new_with_buttons(title, GTK_WINDOW(preferences),
         GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
         "取消", GTK_RESPONSE_CANCEL, "保存", GTK_RESPONSE_ACCEPT, NULL);
@@ -235,6 +270,7 @@ static void edit_service(Provider provider, size_t index)
            gtk_dialog_run(GTK_DIALOG(form.dialog)) == GTK_RESPONSE_ACCEPT && !save_service()) {}
     cancel_connection_test();
     gtk_widget_destroy(form.dialog);
+    g_clear_pointer(&form.confirmed_endpoint, g_free);
     refresh_services();
 }
 
@@ -387,7 +423,7 @@ static void open_keyboard_settings(GtkButton *button, gpointer data)
 /* 切换到其他命令或系统设置后，避免旧按钮继续提示已复制。 */
 static gboolean reset_copy_label(GtkWidget *button, GdkEventFocus *event, gpointer data)
 {
-    gtk_button_set_label(GTK_BUTTON(button), "复制命令");
+    gtk_button_set_label(GTK_BUTTON(button), data);
     return FALSE;
 }
 
@@ -400,20 +436,43 @@ static void copy_command(GtkButton *button, gpointer data)
     gtk_button_set_label(button, "已复制");
 }
 
+/* 窄窗口中只省略展示文字，复制时保留完整命令或目录。 */
+static GtkWidget *copy_row(const char *text, const char *action)
+{
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    GtkWidget *label = gtk_label_new(text);
+    gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_START);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_widget_set_tooltip_text(label, text);
+    gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
+    GtkWidget *copy = gtk_button_new_with_label(action);
+    g_signal_connect(copy, "clicked", G_CALLBACK(copy_command), label);
+    g_signal_connect(copy, "focus-out-event", G_CALLBACK(reset_copy_label), (gpointer)action);
+    gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
+    return row;
+}
+
 /* Wayland 由系统运行命令。便携包使用本次启动的实际路径，包括其中的空格。 */
 static void wayland_shortcuts(GtkGrid *grid, int line)
 {
     const char *desktop = g_getenv("XDG_CURRENT_DESKTOP");
     gboolean is_ukui = is_ukui_desktop();
+    g_autofree char *path = program_path("shiyi");
+    gboolean is_kare = is_ukui && is_kare_install(path);
     g_autofree char *center = g_find_program_in_path(is_ukui ? "ukui-control-center" : "gnome-control-center");
-    if (center && (is_ukui || (desktop && strstr(desktop, "GNOME")))) {
+    /* V11 从 KARE 启动控制中心会显示空白页。桌面选择器需指向容器导出的应用目录。 */
+    if (is_kare) {
+        GtkWidget *title = gtk_label_new("应用目录");
+        gtk_widget_set_halign(title, GTK_ALIGN_START);
+        gtk_grid_attach(grid, title, 0, line, 1, 1);
+        gtk_grid_attach(grid, copy_row("/opt/system/resource/applications", "复制路径"), 1, line++, 1, 1);
+    } else if (center && (is_ukui || (desktop && strstr(desktop, "GNOME")))) {
         GtkWidget *open = gtk_button_new_with_label(is_ukui ? "打开系统快捷键设置" : "打开系统键盘设置");
         gtk_widget_set_halign(open, GTK_ALIGN_END);
         g_signal_connect(open, "clicked", G_CALLBACK(open_keyboard_settings), GINT_TO_POINTER(is_ukui));
         gtk_grid_attach(grid, open, 1, line - 1, 1, 1);
     }
     const char *titles[] = { "打开输入窗口", "选中取词（实验）", "截图识别 / 翻译", "仅识别并复制" };
-    g_autofree char *path = program_path("shiyi");
     /* 仅系统包安装了对应的应用文件，便携包不能误绑定到另一个安装。 */
     gboolean has_entries = is_ukui && g_str_equal(path, "/usr/lib/shiyi/shiyi") &&
         g_file_test("/usr/share/applications/shiyi-input.desktop", G_FILE_TEST_IS_REGULAR);
@@ -430,24 +489,16 @@ static void wayland_shortcuts(GtkGrid *grid, int line)
             gtk_grid_attach(grid, entry, 1, line++, 1, 1);
             continue;
         }
-        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-        gtk_grid_attach(grid, row, 1, line++, 1, 1);
         g_autofree char *command = g_strconcat(executable, " --", hotkey_actions[i], NULL);
-        GtkWidget *label = gtk_label_new(command);
-        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_START);
-        gtk_label_set_xalign(GTK_LABEL(label), 0);
-        gtk_widget_set_tooltip_text(label, command);
-        gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
-        GtkWidget *copy = gtk_button_new_with_label("复制命令");
-        g_signal_connect(copy, "clicked", G_CALLBACK(copy_command), label);
-        g_signal_connect(copy, "focus-out-event", G_CALLBACK(reset_copy_label), NULL);
-        gtk_box_pack_end(GTK_BOX(row), copy, FALSE, FALSE, 0);
+        gtk_grid_attach(grid, copy_row(command, "复制命令"), 1, line++, 1, 1);
     }
     const char *guide_text = "复制命令后，在桌面系统设置的键盘快捷键中添加自定义绑定。";
-    if (is_ukui)
+    if (is_kare)
+        guide_text = "在系统「设置 → 快捷键 → 自定义快捷键」中添加。选择程序时，双击地址栏粘贴上方目录，回车后搜索 shiyi。纯 OCR 可试 Ctrl+Alt+Y。";
+    else if (is_ukui)
         guide_text = has_entries
             ? "在「自定义快捷键」中添加，选择上方对应的应用。Ctrl+Alt+E 通常已被占用，纯 OCR 可试 Ctrl+Alt+Y。"
-            : "UKUI 需要选择应用文件。建议使用 openKylin 安装包，其中包含四个快捷键入口。";
+            : "UKUI 需要选择应用文件。请使用对应系统的拾译安装包，其中包含四个快捷键入口。";
     GtkWidget *guide = gtk_label_new(guide_text);
     gtk_style_context_add_class(gtk_widget_get_style_context(guide), "dim-label");
     gtk_label_set_line_wrap(GTK_LABEL(guide), TRUE);

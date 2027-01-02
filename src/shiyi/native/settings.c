@@ -21,6 +21,12 @@ gboolean is_ukui_desktop(void)
     return g_strv_contains((const char *const *)names, "UKUI");
 }
 
+/* KARE 容器内外的可执行路径不同，便携包不能误用已安装版本的入口。 */
+gboolean is_kare_install(const char *path)
+{
+    return g_str_equal(path, "/usr/lib/shiyi/shiyi") && g_strcmp0(g_getenv("KARE_APP"), "True") == 0;
+}
+
 /* 从实际程序目录定位同一运行包，兼容应用菜单和任意工作目录。 */
 char *program_path(const char *name)
 {
@@ -68,8 +74,8 @@ json_object *active_service(json_object *settings)
     return NULL;
 }
 
-/* 明文 HTTP 只允许回环地址，保持原有本地服务兼容性。 */
-static gboolean endpoint_valid(const char *endpoint)
+/* 内网 HTTP 仅接受 RFC 1918 或 IPv6 ULA 字面地址，域名仍需 HTTPS。 */
+static gboolean endpoint_valid(const char *endpoint, gboolean *is_private_http)
 {
     g_autoptr(GUri) uri = g_uri_parse(endpoint, G_URI_FLAGS_NONE, NULL);
     if (!uri || g_uri_get_userinfo(uri) || g_uri_get_fragment(uri)) return FALSE;
@@ -77,13 +83,21 @@ static gboolean endpoint_valid(const char *endpoint)
     if (!host || !*host) return FALSE;
     if (g_str_equal(g_uri_get_scheme(uri), "https")) return TRUE;
     if (!g_str_equal(g_uri_get_scheme(uri), "http")) return FALSE;
+    if (!g_ascii_strcasecmp(host, "localhost")) return TRUE;
     g_autoptr(GInetAddress) address = g_inet_address_new_from_string(host);
-    return !g_ascii_strcasecmp(host, "localhost") || (address && g_inet_address_get_is_loopback(address));
+    if (!address) return FALSE;
+    if (g_inet_address_get_is_loopback(address)) return TRUE;
+    if (g_inet_address_get_family(address) == G_SOCKET_FAMILY_IPV4)
+        *is_private_http = g_inet_address_get_is_site_local(address);
+    else
+        *is_private_http = (g_inet_address_to_bytes(address)[0] & 0xfe) == 0xfc;
+    return *is_private_http;
 }
 
-/* 表单和文件共用服务校验，凭据存放位置不参与连接测试。 */
-gboolean service_validate(json_object *service, GError **error)
+/* 表单和配置读取共用地址判定，内网明文连接需由调用方核对用户确认。 */
+gboolean service_validate(json_object *service, gboolean *is_private_http, GError **error)
 {
+    *is_private_http = FALSE;
     const char *name = json_text(service, "Name");
     const char *endpoint = json_text(service, "Endpoint");
     const char *model = json_text(service, "Model");
@@ -94,8 +108,8 @@ gboolean service_validate(json_object *service, GError **error)
         message = "翻译服务类型无效。";
     else if (!name || !name[strspn(name, " \t\r\n")] || g_str_equal(name, "仅 OCR"))
         message = "请填写服务名称，不能使用「仅 OCR」。";
-    else if (provider == CHAT && (!endpoint || !endpoint_valid(endpoint)))
-        message = "请填写完整的 HTTPS 接口地址，本机回环地址也可使用 HTTP。";
+    else if (provider == CHAT && (!endpoint || !endpoint_valid(endpoint, is_private_http)))
+        message = "请填写完整的 HTTPS 地址。HTTP 仅支持本机或私有内网 IP。";
     else if (provider == CHAT && (!model || !model[strspn(model, " \t\r\n")]))
         message = "请填写模型名称。";
     else if (provider != CHAT && (!app || !*app || strpbrk(app, " \t\r\n")))
@@ -145,7 +159,10 @@ static gboolean settings_validate(json_object *settings, GError **error)
     g_autoptr(GHashTable) ids = g_hash_table_new(g_str_hash, g_str_equal);
     for (size_t i = 0; !message && i < json_object_array_length(services); i++) {
         json_object *service = json_object_array_get_idx(services, i);
-        if (!service_validate(service, error)) return FALSE;
+        gboolean is_private_http;
+        if (!service_validate(service, &is_private_http, error)) return FALSE;
+        if (is_private_http && g_strcmp0(json_text(service, "ConfirmedHttpEndpoint"), json_text(service, "Endpoint")))
+            message = "内网 HTTP 地址与确认记录不符，请核对服务配置。";
         const char *id = json_text(service, "Id");
         if (!id || !*id || !g_hash_table_add(ids, (gpointer)id) || !valid_storage(service))
             message = "翻译服务标识或密钥配置无效。";
@@ -308,6 +325,11 @@ gboolean autostart_set(gboolean enabled, GError **error)
         return FALSE;
     }
     g_autofree char *path = program_path("shiyi");
+    /* 银河麒麟的 KARE 只在容器内提供 /usr/lib/shiyi，登录桌面需调用它导出的启动脚本。 */
+    if (is_kare_install(path)) {
+        g_free(path);
+        path = g_strdup("/opt/kare/usr/bin/shiyi");
+    }
     g_autoptr(GString) command = g_string_new("\"");
     for (const char *p = path; *p; p++) {
         if (strchr("\\\"$\x60", *p)) g_string_append_c(command, '\\');

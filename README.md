@@ -6,7 +6,11 @@
 
 **[下载拾译](https://github.com/SerendipityOne/Shiyi/releases/latest)** · [安装与升级](#安装与升级) · [首次使用](#首次使用)
 
-**v0.7.0** 提供 Ubuntu 24.04、deepin 27 和 openKylin 3.0 的 x86_64 安装包和便携包，验收状态见[兼容性清单](docs/compatibility.md)。支持 [X11 多显示器混合缩放](#x11-多显示器)。运行 `echo "$XDG_SESSION_TYPE"` 可查看当前会话，无需切换桌面。使用 Wayland 时请先阅读[截图与快捷键说明](#wayland-截图与快捷键)。
+**v0.8.0** 提供 Ubuntu 24.04、deepin 27、openKylin 3.0 和银河麒麟桌面 V11 的 x86_64 安装包与便携包。自定义 API 新增私有内网 IP 的 HTTP 连接确认。
+
+**统信 UOS V25 专业版待验证**。默认安全策略阻止未签名包安装，本次未提供统信下载包。详见[各系统验收记录](docs/compatibility.md)。
+
+支持 [X11 多显示器混合缩放](#x11-多显示器)。运行 `echo "$XDG_SESSION_TYPE"` 可查看当前会话，无需切换桌面。使用 Wayland 时请先阅读[截图与快捷键说明](#wayland-截图与快捷键)。
 
 ## 功能
 
@@ -64,9 +68,11 @@ X11 截图时，屏幕会先变暗。按住鼠标左键拖动，框内恢复原�
 
 在 GNOME 的截图界面选择区域，按 Enter 确认，Esc 取消。**系统会保存截图并将图片写入剪贴板**，即使 OCR 未识别出文字，原剪贴板内容也可能已被替换。拾译只读取系统返回的文件，保留原图。仅识别时不联网，截图翻译只上传识别出的文字。
 
-**openKylin 3.0 / UKUI** 下，若桌面门户没有实现截图方法，拾译会调用系统的 `grim`，用灰色遮罩显示桌面。拖动框选，松开识别，Esc 取消。图像经内存管道读取，只有选区进入本机 OCR。此流程不保存整屏截图，也不从剪贴板读取图片。系统拒绝授权或用户取消时不会改用其他截图方式。
+**UKUI Wayland** 下，若桌面门户没有实现截图方法，拾译会调用系统的 `grim`，用灰色遮罩显示桌面。拖动框选，松开识别，Esc 取消。图像经内存管道读取，只有选区进入本机 OCR。此流程不保存整屏截图，也不从剪贴板读取图片。系统拒绝授权或用户取消时不会改用其他截图方式。
 
-UKUI 的快捷键设置要求选择应用文件。使用在 openKylin 构建的 `.deb` 时，点击「拾译设置 → 打开系统快捷键设置」，在页面底部添加自定义快捷键，选择程序时搜索 `shiyi`，选择「拾译 · 输入」「拾译 · 取词」「拾译 · 截图」或「拾译 · 仅 OCR」。这些入口不会额外出现在启动菜单里。系统通常已将 Ctrl+Alt+E 分配给文件管理器，可另选 Ctrl+Alt+Y。
+UKUI 的快捷键设置要求选择应用文件。使用 openKylin 的 `.deb` 时，点击「拾译设置 → 打开系统快捷键设置」，在页面底部添加自定义快捷键，选择程序时搜索 `shiyi`，选择「拾译 · 输入」「拾译 · 取词」「拾译 · 截图」或「拾译 · 仅 OCR」。这些入口不会额外出现在启动菜单里。系统通常已将 Ctrl+Alt+E 分配给文件管理器，可另选 Ctrl+Alt+Y。
+
+**银河麒麟 V11 的 KARE 安装** 使用系统软件源的 `grim`。在拾译设置中复制应用目录，从桌面打开「设置 → 快捷键 → 自定义快捷键 → 添加」。选择程序时双击顶部地址栏，粘贴 `/opt/system/resource/applications` 并回车，搜索 `shiyi` 后选对应入口。系统可能在首次调用翻译服务时询问联网权限，拒绝后仍能离线 OCR。
 
 **GNOME** 下在「拾译设置 → 全局快捷键」中复制命令，点击「打开系统键盘设置」，添加自定义快捷键并粘贴命令。拾译不会改动系统快捷键或已有的 X11 绑定。下表以安装了 `.deb` 为例，便携包请复制实际路径，移动目录后需重新绑定。
 
@@ -81,21 +87,26 @@ UKUI 的快捷键设置要求选择应用文件。使用在 openKylin 构建的 
 
 ## 安装与升级
 
-请在 [v0.7.0 下载页](https://github.com/SerendipityOne/Shiyi/releases/tag/v0.7.0) 选择对应系统的文件。各系统的依赖包名不同，请勿交叉安装。
+请在 [v0.8.0 下载页](https://github.com/SerendipityOne/Shiyi/releases/tag/v0.8.0) 选择对应系统的文件。各系统的依赖包名不同，请勿交叉安装。
 
 | 系统 | 安装包 | 便携包 |
 | --- | --- | --- |
-| Ubuntu 24.04 | `shiyi_0.7.0_amd64.deb` | `Shiyi-linux-x64.tar.gz` |
-| deepin 27 | `shiyi-deepin27_0.7.0_amd64.deb` | `Shiyi-linux-x64-deepin27.tar.gz` |
-| openKylin 3.0 | `shiyi-openkylin3.0_0.7.0_amd64.deb` | `Shiyi-linux-x64-openkylin3.0.tar.gz` |
+| Ubuntu 24.04 | `shiyi_0.8.0_amd64.deb` | `Shiyi-linux-x64.tar.gz` |
+| deepin 27 | `shiyi-deepin27_0.8.0_amd64.deb` | `Shiyi-linux-x64-deepin27.tar.gz` |
+| openKylin 3.0 | `shiyi-openkylin3.0_0.8.0_amd64.deb` | `Shiyi-linux-x64-openkylin3.0.tar.gz` |
+| 银河麒麟桌面 V11 | `shiyi-kylinv11_0.8.0_amd64.deb` | `Shiyi-linux-x64-kylinv11.tar.gz` |
 
 ### 安装 .deb
 
-将安装包和同名的 `.sha256` 下载到同一目录。以下以 Ubuntu 24.04 为例，其他系统请替换文件名。
+将安装包和同名的 `.sha256` 下载到同一目录，先核对 SHA-256。
+
+**银河麒麟桌面 V11 2603** 请双击安装包，在系统安装器中核对来源并按提示操作。若缺少 `grim`，请从银河麒麟官方软件源安装。通过 KARE 安装后可从应用菜单启动，用 `kare -l` 查看。卸载请使用系统提供的应用管理工具。
+
+Ubuntu、deepin 和 openKylin 可使用以下命令。以 Ubuntu 24.04 为例，其他系统请替换文件名。
 
 ```bash
-sha256sum -c shiyi_0.7.0_amd64.deb.sha256
-sudo apt install ./shiyi_0.7.0_amd64.deb
+sha256sum -c shiyi_0.8.0_amd64.deb.sha256
+sudo apt install ./shiyi_0.8.0_amd64.deb
 ```
 
 在应用菜单打开「拾译」，或在终端运行 `shiyi`。在 Ubuntu 上请确保 GNOME 的 AppIndicator 扩展已启用，以便使用托盘。全新安装默认关闭登录自启，可在托盘或设置中开启。
@@ -106,7 +117,7 @@ sudo apt install ./shiyi_0.7.0_amd64.deb
 
 ### 免安装压缩包
 
-下载对应系统的便携包和校验文件，下面以 Ubuntu 为例。在空目录中校验、解压并运行，保留整个 `linux-x64` 目录。若所选版本尚未提供 `.deb`，可使用压缩包或从源码构建。
+下载对应系统的便携包和校验文件，下面以 Ubuntu 为例。在空目录中校验、解压并运行，保留整个 `linux-x64` 目录。便携包仍需安装运行依赖。
 
 ```bash
 sha256sum -c Shiyi-linux-x64.tar.gz.sha256
@@ -154,7 +165,9 @@ OCR 仅面向普通中英文文本，不保证公式、表格或版面结构，�
 | [火山引擎](https://www.volcengine.com/docs/4640/65067) | Access Key ID、Secret Access Key |
 | 自定义 API | 自定义名称、兼容流式 Chat Completions 的完整接口地址、模型名，可选 API Key |
 
-内置服务使用各自的官方接口，需自行开通并核实费用。自动模式下汉字占字母和汉字总数的一半以上时译成英文，其余译成简体中文。自定义服务以提示词指定方向，使用 HTTPS 或本机回环 HTTP，例如 `http://127.0.0.1:11434/v1/chat/completions`。保存前核对服务主机名。不会跟随重定向或自动改投其他服务。
+内置服务使用各自的官方接口，需自行开通并核实费用。自动模式下汉字占字母和汉字总数的一半以上时译成英文，其余译成简体中文。自定义服务以提示词指定方向，支持 HTTPS、本机回环 HTTP 和私有内网 IP 的 HTTP，例如 `http://127.0.0.1:11434/v1/chat/completions`。保存前核对服务主机名。不会跟随重定向或自动改投其他服务。
+
+自定义 API 支持在私有 IPv4（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）和 IPv6 ULA（`fc00::/7`）地址上使用 HTTP。首次测试连接或保存前需确认明文传输风险，修改地址后重新确认。公网地址和普通域名仍需 HTTPS。
 
 ## 从源码构建
 
@@ -177,7 +190,7 @@ bash scripts/build.sh
 python3 scripts/package.py
 ```
 
-脚本会执行原生构建，根据两个可执行文件解析动态库依赖，在 `.artifacts/releases/v0.7.0/` 生成 `.deb`、`.tar.gz` 和各自的 SHA-256 校验文件。请在目标系统中构建。deepin 27 和 openKylin 3.0 的文件名分别带 `deepin27`、`openkylin3.0`，Ubuntu 沿用原文件名。三个系统的包名均为 `shiyi`，升级时请选择本系统对应的安装包。
+脚本根据两个可执行文件解析动态库依赖，在 `.artifacts/releases/v0.8.0/` 生成 `.deb`、`.tar.gz` 和各自的 SHA-256 校验文件。请在目标系统中构建。Ubuntu 沿用原文件名，其他系统的文件名带发行版和版本标识（如 `openkylin3.0`、`kylinv11`）。软件包名均为 `shiyi`，升级时请选用对应系统的安装包。
 
 ## 从旧版迁移
 

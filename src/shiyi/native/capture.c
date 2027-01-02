@@ -145,7 +145,7 @@ static void screenshot_requested(GObject *source, GAsyncResult *result, gpointer
     if (reply) return;
     g_dbus_connection_signal_unsubscribe(portal, response_id);
     response_id = 0;
-    /* UKUI 3.0 的桌面门户没有 Screenshot 接口。授权被拒或用户取消时不切换截图方式。 */
+    /* 部分 UKUI 门户没有 Screenshot 接口。授权被拒或用户取消时不切换截图方式。 */
     if (is_ukui_desktop() && g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD)) {
         request_ukui_capture();
         return;

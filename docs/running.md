@@ -8,7 +8,14 @@
 ./shiyi
 ```
 
-本包为 v0.7.0，面向 x86_64。请选用与系统匹配的构建。deepin 27 使用 DDE X11，openKylin 3.0 使用 UKUI Wayland，Ubuntu 24.04 / GNOME 46 支持 X11 和 Wayland。运行需要系统 GTK 3、GLib/GIO、glib-networking、libsoup 3、libsecret 1、json-c、D-Bus 会话总线和 Tesseract 的 eng/chi_sim/chi_tra 数据。
+拾译 v0.8.0 面向 x86_64。请选用与桌面系统匹配的安装包或便携包。
+
+- Ubuntu 24.04 支持 GNOME 46 的 X11 和 Wayland 会话，文件名不带系统后缀。
+- deepin 27 使用 DDE X11，openKylin 3.0 使用 UKUI Wayland。文件名分别带 `deepin27` 和 `openkylin3.0`。
+- 银河麒麟桌面 V11 使用 UKUI Wayland，文件名带 `kylinv11`。系统安装和快捷键设置见下文。
+- 统信 UOS V25 专业版待验证，本次不提供统信安装包或便携包。
+
+运行需要系统 GTK 3、GLib/GIO、glib-networking、libsoup 3、libsecret 1、json-c、D-Bus 会话总线和 Tesseract 的 eng/chi_sim/chi_tra 数据。便携包同样需要系统依赖和运行权限。
 
 托盘需要 StatusNotifierItem 支持，GNOME 可使用 AppIndicator 扩展。密钥环需要可用的 Secret Service。X11 使用 xclip，Wayland 优先使用 xdg-desktop-portal 和支持交互式截图的桌面后端。使用压缩包时请将 `shiyi`、`shiyi-host`、`shiyi-ui` 和 `Assets` 保留在同一目录。
 
@@ -21,6 +28,10 @@ Wayland 多屏的浮窗定位由桌面处理。混合缩放支持仍属实验性
 GNOME Wayland 下在系统截图界面框选后按 Enter 确认，Esc 取消。GNOME 会保存截图并将图片写入剪贴板，拾译保留系统生成的文件。纯 OCR 会尝试直接复制文字，无法获取焦点时请在浮窗中点「复制原文」。浮窗位置和激活由桌面决定。「保持显示」仅关闭失焦隐藏。
 
 UKUI Wayland 的桌面门户未实现截图方法时，拾译调用系统的 `grim` 读取屏幕。出现灰色遮罩后拖动框选，松开识别，Esc 取消。截图通过内存管道处理，只有选区进入本机 OCR。用户取消或系统拒绝授权时不切换截图方式。
+
+银河麒麟桌面 V11 2603 的默认 UKUI Wayland 需要 `grim`。安装包已声明该依赖，测试镜像预装了中英文 OCR。请使用系统安装器，核对来源后按提示确认。若缺少 `grim`，请先从银河麒麟官方软件源安装对应版本。
+
+系统安装器可能将程序装进 KARE。此时从应用菜单启动「拾译」，终端可使用 `/opt/kare/usr/bin/shiyi`。桌面上的 `dpkg -l` 可能查不到该包，可用 `kare -l` 查看。
 
 新装默认进入「仅 OCR」，无需密钥。截图和选中取词只回填原文，点击「复制原文」才复制文字。纯 OCR 复制快捷键始终不翻译。Wayland 桌面可能先把截图写入剪贴板。
 
@@ -35,13 +46,17 @@ UKUI Wayland 的桌面门户未实现截图方法时，拾译调用系统的 `gr
 
 优先使用系统密钥环。若系统提供密钥服务但未创建默认密钥环，可在保存时点击「创建密钥环…」，在系统窗口中设置密码。重新登录后，系统可能需要你解锁密钥环。密钥环不可用时可取消、选「本地保存」明文写入个人配置，或选「仅本次使用」。临时密钥只在当前托盘会话内传递，界面空闲退出后仍可用。退出托盘后失效，下次重启仍保留服务选择，首次翻译时才提示输入密钥。取消输入不会发送文字。
 
-自定义服务使用兼容流式 Chat Completions 的完整地址，支持 HTTPS 或本机回环 HTTP，模型名必填，API Key 可选。升级后原微软用户进入仅 OCR，原自定义用户沿用原服务。旧密钥在系统密钥环写入并读回验证成功后迁移。无法迁移时保留原明文，稍后再尝试。
+内网 HTTP 只接受私有 IPv4 或 IPv6 ULA 地址。首次测试连接或保存前，拾译会提示原文和 API Key 将以明文传输。仅在网络和服务器可信时确认，更改地址后需要重新确认。公网和普通域名请使用 HTTPS。
+
+自定义服务使用兼容流式 Chat Completions 的完整地址，支持 HTTPS、本机回环 HTTP 和私有内网 IP 的 HTTP，模型名必填，API Key 可选。升级后原微软用户进入仅 OCR，原自定义用户沿用原服务。旧密钥在系统密钥环写入并读回验证成功后迁移。无法迁移时保留原明文，稍后再尝试。
 
 X11 默认快捷键为 Ctrl+Alt+Space 打开，Ctrl+Alt+G 取词，Ctrl+Alt+O 截图识别或翻译，Ctrl+Alt+E 截图后仅复制识别文字。可在“设置 → 全局快捷键”中分别修改。原文“去换行”直接删除换行符，不插入空格、不自动翻译。Esc 可取消截图或隐藏浮窗。
 
 GNOME Wayland 下在拾译的「设置 → 全局快捷键」中复制命令，打开系统键盘设置并添加自定义快捷键。四项命令分别是 `shiyi --input`、`shiyi --selection`、`shiyi --screenshot`、`shiyi --ocr-copy`。便携包请使用实际路径。取词为实验性功能，唤起后若无法读取选区，请手动粘贴。拾译不会自动翻译旧剪贴板内容。
 
 openKylin 3.0 的 UKUI Wayland 需要选择应用文件。使用在 openKylin 构建的安装包，点击「拾译设置 → 打开系统快捷键设置」，在「自定义快捷键」里添加，选择程序时搜索 `shiyi`，按提示选择对应入口。Ctrl+Alt+E 可能已分配给文件管理器，纯 OCR 可试 Ctrl+Alt+Y。
+
+银河麒麟 V11 通过 KARE 安装后，点击拾译设置里的「复制路径」。从桌面打开「设置 → 快捷键 → 自定义快捷键 → 添加」，点击「选择」，双击文件选择器顶部地址栏，粘贴 `/opt/system/resource/applications` 并回车。搜索 `shiyi`，选择相应的「拾译 · 输入」「拾译 · 取词」「拾译 · 截图」或「拾译 · 仅 OCR」。选择一个未占用的组合键，例如 Ctrl+Alt+Y。
 
 连续隐藏 5 分钟且没有正在进行的操作时，界面进程退出，原生后台 `shiyi-host` 继续响应热键和托盘。再次唤起时恢复内存中的原文和译文。托盘退出会结束整个程序并清除会话。新安装默认关闭登录自启。可在设置或托盘开启，使用便携包时请保留整个运行目录。
 
